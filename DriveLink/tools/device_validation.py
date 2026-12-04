@@ -287,7 +287,13 @@ def handle_projection_selector(workdir: Path) -> bool:
                     tap_bounds(b)
                     time.sleep(1.2)
                     return True
-    return False
+    # No known control: back out of the selector (cancels the capture request)
+    # so the app can continue; a later Trust tap re-requests projection and
+    # the standard consent handler takes it from there.
+    print("projection selector: no known control, sending BACK", flush=True)
+    shell("input", "keyevent", "4")
+    time.sleep(1)
+    return True
 
 
 def handle_permission_dialogs(max_dialogs: int = 8) -> int:
@@ -660,14 +666,28 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             time.sleep(1)
         if not app_in_foreground() or not app_pid():
             # Persist the full logcat for the artifact, then fail fast with
-            # the crash-buffer excerpt instead of wandering the launcher.
+            # the crash-buffer excerpt and the visible UI instead of wandering.
             full = shell("logcat", "-d", "-t", "400") or ""
             (workdir / "reconnect-logcat.txt").write_text(full)
+            root = ui_dump()
+            texts: list[str] = []
+            if root is not None:
+                (workdir / "reconnect-focus-ui.xml").write_text(
+                    ET.tostring(root, encoding="unicode")
+                )
+                for n in root.iter("node"):
+                    t = (n.get("text") or "").strip() or (
+                        n.get("content-desc") or ""
+                    ).strip()
+                    if t:
+                        texts.append(t)
             rec2 = record(
                 "reconnect-e2e",
                 False,
                 f"app did not come back after relaunch (focus={current_focus()[:140]})"
-                + f"; crash={crash_evidence()[:600]}",
+                + ("" if root is not None else "; uiautomator dump FAILED")
+                + f"; visible={texts[:30]}"
+                + f"; crash={crash_evidence()[:400]}",
             )
             return rec1 and rec2
         ok2, det2 = run_pin_cycle(workdir, sim_log, "reconnect", session_starts=2)
