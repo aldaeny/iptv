@@ -97,7 +97,16 @@ android {
     }
 }
 
+// Resolve the SDK jar once with Gradle's dependency cache before Robolectric
+// starts. All existing Robolectric tests explicitly use @Config(sdk = 34).
+val robolectricSdk = configurations.create("robolectricSdk") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
 dependencies {
+    add(robolectricSdk.name, "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
 
@@ -128,10 +137,17 @@ dependencies {
 }
 
 
-// Robolectric defaults to repo1.maven.org, which intermittently fails on CI.
-// This is the same official Maven Central repository via its canonical host.
+// Robolectric's own runtime resolver is prone to Maven download failures in
+// concurrent CI jobs. Reuse Gradle's verified dependency resolution/cache, then
+// make the test runtime read the exact staged SDK offline. A missing jar fails
+// the build; tests and coverage are never skipped.
+val stageRobolectricSdk by tasks.registering(Sync::class) {
+    from(robolectricSdk)
+    into(layout.buildDirectory.dir("robolectric-sdk"))
+}
 tasks.withType<Test>().configureEach {
-    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    dependsOn(stageRobolectricSdk)
+    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath)
 }
 
 jacoco {
