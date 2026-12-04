@@ -815,13 +815,22 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         )
         if not rec2:
             return False
-        network_ok = connected_network_drop(workdir)
-        if not streaming(workdir) and foreground_verified() and app_pid():
-            target = session_count(sim_log) + 1
-            recovered, recovery_detail = run_pin_cycle(workdir, sim_log, "post-network", target)
-            record("network-recovery", recovered and session_count(sim_log) >= target and streaming(workdir), recovery_detail)
+        # Test kill/relaunch while the session is known to be active. The
+        # destructive network test runs afterwards, so a failed network
+        # recovery cannot invalidate the kill test's precondition.
         relaunch_ok = kill_relaunch_cycles(workdir, sim_log)
-        return rec1 and rec2 and network_ok and relaunch_ok
+        network_ok = connected_network_drop(workdir)
+        network_recovered = streaming(workdir)
+        if not network_recovered:
+            settle_system_dialogs(workdir)
+            if foreground_verified() and app_pid():
+                target = session_count(sim_log) + 1
+                recovered, recovery_detail = run_pin_cycle(workdir, sim_log, "post-network", target)
+                network_recovered = recovered and session_count(sim_log) >= target and streaming(workdir)
+            else:
+                recovery_detail = f"app not verified foreground after network restore; focus={current_focus()}"
+            record("network-recovery", network_recovered, recovery_detail)
+        return rec1 and rec2 and network_ok and network_recovered and relaunch_ok
     finally:
         sim_proc.terminate()
         try:
