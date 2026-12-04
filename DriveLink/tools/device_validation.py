@@ -660,8 +660,24 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         # and run a second full connect to prove reconnection works end-to-end.
         shell("am", "force-stop", PKG)
         time.sleep(2)
-        adb("shell", "am", "start", "-n", ACTIVITY)
+        shell("wm", "dismiss-keyguard")
+        started = adb("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
+        print(
+            f"::notice title=reconnect am start::rc={started.returncode} "
+            f"out={started.stdout.strip()[:300]} err={started.stderr.strip()[:200]}",
+            flush=True,
+        )
         time.sleep(3)
+        if not app_pid():
+            # Fallback: launcher-intent start (same route a user tap takes).
+            monkey_out = shell(
+                "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1"
+            )
+            print(
+                f"::notice title=reconnect monkey fallback::out={monkey_out[:200]}",
+                flush=True,
+            )
+            time.sleep(3)
         deadline = time.time() + 35
         t0 = time.time()
         tick = 0
