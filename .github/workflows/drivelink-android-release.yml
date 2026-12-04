@@ -470,6 +470,8 @@ jobs:
           image='system-images;android-35;google_apis;x86_64'
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "emulator" "platform-tools" "$image" >/dev/null
+          export PATH="${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${PATH}"
+          command -v adb >/dev/null || { echo "::error::adb not found on PATH=$PATH"; exit 1; }
           EMULATOR="${ANDROID_HOME}/emulator/emulator"
           if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
           if [ -z "$EMULATOR" ]; then
