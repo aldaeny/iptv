@@ -89,6 +89,14 @@ def main() -> int:
         print(f"\nCritical-package classes below {GAP_THRESHOLD:.0f}% line coverage:")
         for pct, proj, cls in sorted(gaps):
             print(f"  {pct:5.1f}%  [{proj}] {cls}")
+        top = sorted(gaps)[:10]
+        summary = "; ".join(f"{cls}={pct:.0f}%" for pct, proj, cls in top)
+        # One aggregated annotation: job logs are not readable from the API,
+        # so the gap list must travel through the annotations channel.
+        print(
+            f"::notice title=Kotlin critical coverage gaps (<{GAP_THRESHOLD:.0f}%)::"
+            f"{summary}"
+        )
     else:
         print("\nNo critical-package class below the gap threshold.")
     return 0
