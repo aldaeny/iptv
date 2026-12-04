@@ -3,6 +3,11 @@
 
 Usage: swift_coverage_summary.py [path/to/swift-cov-summary.json]
 (the workflow runs this from DriveLink/ios after `swift test --enable-code-coverage`)
+
+Accepts the llvm-cov export totals schema (`lines: {count, covered, percent}`)
+as well as variants that carry an explicit `missed` key. Every failure path
+must emit a `::error` annotation — a bare traceback would fail the step
+silently in CI (annotations are the only observable channel there).
 """
 from __future__ import annotations
 
@@ -19,7 +24,19 @@ def main() -> int:
     raw = path.read_text()
     try:
         data = json.loads(raw)
-        totals = data["data"][0]["totals"]["lines"]
+        lines = data["data"][0]["totals"]["lines"]
+        if "count" in lines and "covered" in lines:
+            count = int(lines["count"])
+            covered = int(lines["covered"])
+        elif "missed" in lines:
+            covered = int(lines.get("covered", 0))
+            count = covered + int(lines["missed"])
+        else:
+            raise KeyError(f"lines totals keys: {sorted(lines)}")
+        if "percent" in lines:
+            pct = float(lines["percent"])
+        else:
+            pct = (covered * 100.0 / count) if count else 0.0
     except Exception as exc:  # noqa: BLE001 — must become a CI annotation
         head = raw[:300].replace("\n", " ")
         print(
@@ -27,10 +44,8 @@ def main() -> int:
             f"{type(exc).__name__}: {exc}; head={head}"
         )
         return 1
-    pct = totals["percent"]
-    covered = totals["covered"]
-    missed = totals["missed"]
-    msg = f"{pct:.1f}% ({covered}/{covered + missed})"
+    missed = count - covered
+    msg = f"{pct:.1f}% ({covered}/{count}, missed {missed})"
     print(f"Swift line coverage: {msg}")
     print(f"::notice title=Swift line coverage::{msg}")
     return 0
