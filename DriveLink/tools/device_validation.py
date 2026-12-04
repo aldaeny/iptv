@@ -621,6 +621,11 @@ def run_pin_cycle(
                 return False
         return False
 
+    print(
+        f"::notice title=pin-cycle {label}::auto_connected={auto_connected} "
+        f"dialog_pin={pin_dialog['pin']} sim_pin={sim_pin}",
+        flush=True,
+    )
     if not wait_for(session_start_seen, timeout=30, interval=1):
         state = "unknown"
         try:
@@ -658,7 +663,16 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         adb("shell", "am", "start", "-n", ACTIVITY)
         time.sleep(3)
         deadline = time.time() + 35
+        t0 = time.time()
+        tick = 0
         while time.time() < deadline:
+            tick += 1
+            if tick % 5 == 1:
+                print(
+                    f"::notice title=reconnect-prep t={int(time.time() - t0)}s::"
+                    f"focus={current_focus()[:110]} pid={app_pid() or '-'}",
+                    flush=True,
+                )
             handle_permission_dialogs()
             handle_projection_selector(workdir)
             if app_in_foreground() and app_pid():
