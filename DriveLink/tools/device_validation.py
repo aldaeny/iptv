@@ -396,7 +396,26 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
 
         # Open the manual-IP dialog from the home screen.
         if not tap_text(T_MANUAL_IP, timeout=20):
-            return record("pairing-e2e", False, "manual-IP entry not found on home screen")
+            root = ui_dump()
+            if root is not None:
+                (workdir / "pairing-home-ui.xml").write_text(
+                    ET.tostring(root, encoding="unicode")
+                )
+            texts: list[str] = []
+            if root is not None:
+                for n in root.iter("node"):
+                    t = (n.get("text") or "").strip() or (
+                        n.get("content-desc") or ""
+                    ).strip()
+                    if t:
+                        texts.append(t)
+            return record(
+                "pairing-e2e",
+                False,
+                "manual-IP entry not found on home screen"
+                + ("" if root is not None else "; uiautomator dump FAILED")
+                + f"; visible={texts[:30]}",
+            )
         if not wait_for(
             lambda: (ui_dump() is not None and find_node(ui_dump(), T_IP_DIALOG) is not None),
             timeout=10,
