@@ -128,6 +128,12 @@ dependencies {
 }
 
 
+// Robolectric defaults to repo1.maven.org, which intermittently fails on CI.
+// This is the same official Maven Central repository via its canonical host.
+tasks.withType<Test>().configureEach {
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+}
+
 jacoco {
     toolVersion = "0.8.12"
 }

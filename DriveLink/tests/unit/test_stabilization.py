@@ -37,6 +37,26 @@ class StabilizationTests(unittest.TestCase):
         self.assertFalse(validation.is_expected_focus("mFocusedApp=app.drivelink.cast/.MainActivity"))
         self.assertFalse(validation.is_expected_focus("mCurrentFocus=Window{a u0 app.drivelink.cast/.Settings}"))
 
+    def test_null_focus_requires_resumed_activity_and_owned_ui(self):
+        activities = "topResumedActivity=ActivityRecord{123 u0 app.drivelink.cast/.MainActivity t42}"
+        def root(packages):
+            xml = ET.Element("hierarchy")
+            for package in packages:
+                ET.SubElement(xml, "node", {"package": package})
+            return xml
+        with patch.object(validation, "current_focus", return_value="mCurrentFocus=null"), \
+             patch.object(validation, "shell", return_value=activities), \
+             patch.object(validation, "ui_dump", return_value=root([validation.PKG])):
+            self.assertTrue(validation.foreground_verified())
+        with patch.object(validation, "current_focus", return_value="mCurrentFocus=null"), \
+             patch.object(validation, "shell", return_value=activities), \
+             patch.object(validation, "ui_dump", return_value=root([validation.PKG, "com.android.settings"])):
+            self.assertFalse(validation.foreground_verified())
+        with patch.object(validation, "current_focus", return_value="mCurrentFocus=null"), \
+             patch.object(validation, "shell", return_value="topResumedActivity=com.android.launcher/.Home"), \
+             patch.object(validation, "ui_dump", return_value=root([validation.PKG])):
+            self.assertFalse(validation.foreground_verified())
+
     def test_separate_failure_evidence(self):
         self.assertEqual(validation.classify_failure(False, "com.android.permissioncontroller", {}), ["activity launch failure", "system permission dialog"])
         self.assertEqual(validation.classify_failure(True, "MediaProjection", {}), ["MediaProjection selector"])

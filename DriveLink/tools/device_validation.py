@@ -388,7 +388,7 @@ def settle_system_dialogs(workdir: Path, timeout: float = 45) -> bool:
     projection_active = False
     while time.time() < deadline:
         focus = current_focus().lower()
-        if is_expected_focus(current_focus()) and app_pid():
+        if foreground_verified() and app_pid():
             stable_since = stable_since or time.time()
             if time.time() - stable_since >= 3:
                 return True
@@ -749,10 +749,10 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             elif "systemui" in focus or "mediaprojection" in focus:
                 if not handle_projection_consent():
                     handle_projection_selector(workdir)
-            elif is_expected_focus(current_focus()) and app_pid():
+            elif foreground_verified() and app_pid():
                 break
             time.sleep(1)
-        if not start_ok or not is_expected_focus(current_focus()) or not app_pid():
+        if not start_ok or not foreground_verified() or not app_pid():
             # Persist the full logcat for the artifact, then fail fast with
             # the crash-buffer excerpt and the visible UI instead of wandering.
             full = shell("logcat", "-d", "-t", "400") or ""
@@ -789,7 +789,7 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             det2 += "; CRASH: " + crash_evidence()[:600]
         resumed_streaming = streaming(workdir)
         reconnect_focus = current_focus()
-        if not (ok2 and alive and resumed_streaming and is_expected_focus(reconnect_focus)):
+        if not (ok2 and alive and resumed_streaming and foreground_verified()):
             log = adb("shell", "logcat", "-d", "-t", "2000", timeout=40).stdout
             (workdir / "reconnect-logcat-full.txt").write_text(log)
             lines = log.splitlines()
@@ -806,13 +806,13 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
                 det2 += "; simulator_state=unavailable"
         rec2 = record(
             "reconnect-e2e",
-            ok2 and alive and resumed_streaming and is_expected_focus(reconnect_focus),
+            ok2 and alive and resumed_streaming and foreground_verified(),
             det2 + f"; app_alive={alive}; streaming={resumed_streaming}; focus={reconnect_focus[:160]}",
         )
         if not rec2:
             return False
         network_ok = connected_network_drop(workdir)
-        if not streaming(workdir) and is_expected_focus(current_focus()) and app_pid():
+        if not streaming(workdir) and foreground_verified() and app_pid():
             target = session_count(sim_log) + 1
             recovered, recovery_detail = run_pin_cycle(workdir, sim_log, "post-network", target)
             record("network-recovery", recovered and session_count(sim_log) >= target and streaming(workdir), recovery_detail)
@@ -829,6 +829,31 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
 
 def is_expected_focus(focus: str) -> bool:
     return bool(re.search(r"\bmCurrentFocus=.*?\sapp\.drivelink\.cast/(?:\.|app\.drivelink\.cast\.)MainActivity(?:[}\s]|$)", focus))
+
+
+def has_resumed_main(activities: str) -> bool:
+    return any(("mResumedActivity" in line or "topResumedActivity" in line)
+               and re.search(r"app\.drivelink\.cast/(?:\.|app\.drivelink\.cast\.)MainActivity\b", line)
+               for line in activities.splitlines())
+
+
+def foreground_verified() -> bool:
+    focus = current_focus()
+    if is_expected_focus(focus):
+        return True
+    # Some immersive emulator windows transiently report a null focused
+    # window. Never infer foreground from that alone: require resumed activity
+    # AND a UI dump owned by the app, with no competing system/launcher UI.
+    if not re.search(r"mCurrentFocus=\s*null\s*$", focus):
+        return False
+    if not has_resumed_main(shell("dumpsys", "activity", "activities")):
+        return False
+    root = ui_dump()
+    if root is None:
+        return False
+    packages = {(n.get("package") or "") for n in root.iter("node")}
+    forbidden = ("launcher", "settings", "permissioncontroller", "packageinstaller", "systemui")
+    return PKG in packages and not any(any(x in pkg.lower() for x in forbidden) for pkg in packages)
 
 
 def launch_succeeded(proc: subprocess.CompletedProcess) -> bool:
@@ -907,17 +932,15 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
             elif "systemui" in focus or "mediaprojection" in focus:
                 if not handle_projection_consent():
                     handle_projection_selector(workdir)
-            elif is_expected_focus(current_focus()) and app_pid():
+            elif foreground_verified() and app_pid():
                 break
             time.sleep(1)
         focus = current_focus()
         pid = app_pid()
         activities = shell("dumpsys", "activity", "activities")
         (workdir / f"kill-relaunch-{attempt}-activities.txt").write_text(activities)
-        resumed = any(("mResumedActivity" in line or "topResumedActivity" in line)
-                      and re.search(r"app\.drivelink\.cast/(?:\.|app\.drivelink\.cast\.)MainActivity\b", line)
-                      for line in activities.splitlines())
-        visible = started and bool(pid) and is_expected_focus(focus) and resumed
+        resumed = has_resumed_main(activities)
+        visible = started and bool(pid) and foreground_verified() and resumed
         restored = False
         detail = "session not attempted"
         if visible and was_streaming:
@@ -929,7 +952,7 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
                 restored = restored and session_count(sim_log) > before and streaming(workdir)
             if restored:
                 settle_system_dialogs(workdir)
-            restored = restored and bool(app_pid()) and is_expected_focus(current_focus())
+            restored = restored and bool(app_pid()) and foreground_verified()
         logs = {}
         for buffer in ("main", "system", "events", "crash"):
             args = ["logcat", "-d", "-b", buffer]
