@@ -333,13 +333,9 @@ def handle_projection_selector(workdir: Path) -> bool:
                     tap_bounds(b)
                     time.sleep(1.2)
                     return True
-    # No known control: back out of the selector (cancels the capture request)
-    # so the app can continue; a later Trust tap re-requests projection and
-    # the standard consent handler takes it from there.
-    print("projection selector: no known control, sending BACK", flush=True)
-    shell("input", "keyevent", "4")
-    time.sleep(1)
-    return True
+    # An unknown selector is evidence, not permission to cancel a capture.
+    print("projection selector: no known control; left untouched", flush=True)
+    return False
 
 
 def handle_permission_dialogs(max_dialogs: int = 8) -> int:
@@ -363,6 +359,29 @@ def handle_permission_dialogs(max_dialogs: int = 8) -> int:
         handled += 1
         time.sleep(1)
     return handled
+
+
+
+def settle_system_dialogs(workdir: Path, timeout: float = 20) -> bool:
+    """Only act on identified Android dialogs; never dismiss unknown windows."""
+    deadline = time.time() + timeout
+    stable_since = None
+    while time.time() < deadline:
+        focus = current_focus().lower()
+        if is_expected_focus(current_focus()) and app_pid():
+            stable_since = stable_since or time.time()
+            if time.time() - stable_since >= 3:
+                return True
+            time.sleep(1)
+            continue
+        stable_since = None
+        if "permissioncontroller" in focus or "packageinstaller" in focus:
+            handle_permission_dialogs()
+        elif "systemui" in focus or "mediaprojection" in focus:
+            if not handle_projection_consent():
+                handle_projection_selector(workdir)
+        time.sleep(1)
+    return False
 
 
 def requested_runtime_permissions() -> set[str]:
@@ -680,6 +699,11 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         if not ok1:
             return rec1
 
+        # SESSION_START precedes the MediaProjection consent. Resolve that
+        # identified SystemUI window before force-stop; it can outlive the app.
+        if not settle_system_dialogs(workdir):
+            return record("reconnect-e2e", False, f"BLOCKED: projection/permission UI did not settle; focus={current_focus()}")
+
         # Reconnect cycle on the SAME simulator process: tear the session down
         # and run a second full connect to prove reconnection works end-to-end.
         shell("am", "force-stop", PKG)
@@ -694,8 +718,9 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             focus = current_focus().lower()
             if "permissioncontroller" in focus or "packageinstaller" in focus:
                 handle_permission_dialogs()
-            elif "mediaprojection" in focus:
-                handle_projection_selector(workdir)
+            elif "systemui" in focus or "mediaprojection" in focus:
+                if not handle_projection_consent():
+                    handle_projection_selector(workdir)
             elif is_expected_focus(current_focus()) and app_pid():
                 break
             time.sleep(1)
@@ -719,13 +744,15 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             rec2 = record(
                 "reconnect-e2e",
                 False,
-                f"app did not come back after relaunch (start_ok={start_ok}, focus={current_focus()[:140]})"
+                f"app did not come back after relaunch (start_ok={start_ok}, exit={proc.returncode}, start={(proc.stdout + proc.stderr).replace(chr(10), ' | ')[:400]}, focus={current_focus()[:140]})"
                 + ("" if root is not None else "; uiautomator dump FAILED")
                 + f"; visible={texts[:30]}"
                 + f"; crash={crash_evidence()[:400]}",
             )
             return rec1 and rec2
         ok2, det2 = run_pin_cycle(workdir, sim_log, "reconnect", session_starts=2)
+        if ok2:
+            settle_system_dialogs(workdir)
         alive = bool(app_pid())
         if not alive:
             (workdir / "reconnect-logcat.txt").write_text(
@@ -734,7 +761,7 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             det2 += "; CRASH: " + crash_evidence()[:600]
         rec2 = record(
             "reconnect-e2e",
-            ok2 and alive,
+            ok2 and alive and streaming(workdir) and is_expected_focus(current_focus()),
             det2 + f"; app_alive={alive}",
         )
         if not rec2:
@@ -779,7 +806,7 @@ def streaming(workdir: Path) -> bool:
 
 
 
-def classify_failure(started: bool, focus: str, logs: dict[str, str]) -> list[str]:
+def classify_failure(started: bool, focus: str, logs: dict[str, str], ui_text: str = "") -> list[str]:
     """Report observed evidence, not speculative causes of a missing activity."""
     labels = []
     crash = logs.get("crash", "")
@@ -791,7 +818,7 @@ def classify_failure(started: bool, focus: str, logs: dict[str, str]) -> list[st
     if not started:
         labels.append("activity launch failure")
     low = focus.lower()
-    if "mediaprojection" in low:
+    if "mediaprojection" in low or any(marker in ui_text for marker in CONSENT_TITLE_MARKERS):
         labels.append("MediaProjection selector")
     if "permissioncontroller" in low or "packageinstaller" in low:
         labels.append("system permission dialog")
@@ -816,6 +843,7 @@ def connected_network_drop(workdir: Path) -> bool:
 def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
     passes = 0
     for attempt in range(1, 6):
+        settle_system_dialogs(workdir)
         was_streaming = streaming(workdir)
         before = session_count(sim_log)
         # Timestamp limits the diagnostics to this attempt without erasing prior logs.
@@ -831,8 +859,9 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
             focus = current_focus().lower()
             if "permissioncontroller" in focus or "packageinstaller" in focus:
                 handle_permission_dialogs()
-            elif "mediaprojection" in focus:
-                handle_projection_selector(workdir)
+            elif "systemui" in focus or "mediaprojection" in focus:
+                if not handle_projection_consent():
+                    handle_projection_selector(workdir)
             elif is_expected_focus(current_focus()) and app_pid():
                 break
             time.sleep(1)
@@ -853,6 +882,8 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
             else:
                 restored, detail = run_pin_cycle(workdir, sim_log, f"kill-{attempt}", before + 1)
                 restored = restored and session_count(sim_log) > before and streaming(workdir)
+            if restored:
+                settle_system_dialogs(workdir)
             restored = restored and bool(app_pid()) and is_expected_focus(current_focus())
         logs = {}
         for buffer in ("main", "system", "events", "crash"):
@@ -865,18 +896,21 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
         root = ui_dump()
         if root is not None:
             (workdir / f"kill-relaunch-{attempt}-ui.xml").write_text(ET.tostring(root, encoding="unicode"))
-        ok = was_streaming and visible and restored
+        ui_text = " ".join((n.get("text") or "") for n in root.iter("node")) if root is not None else ""
+        classifications = classify_failure(started, focus, logs, ui_text)
+        no_crash_or_anr = not any(x in classifications for x in ("crash evidence", "ANR evidence"))
+        ok = was_streaming and visible and restored and no_crash_or_anr
         passes += int(ok)
         record(f"kill-relaunch-attempt-{attempt}", ok,
-               f"start_ok={started}; pid={pid or '-'}; focus={focus[:160]}; resumed={resumed}; "
+               f"start_ok={started}; exit={proc.returncode}; start={(proc.stdout + proc.stderr).replace(chr(10), ' | ')[:300]}; pid={pid or '-'}; focus={focus[:160]}; resumed={resumed}; "
                f"previous_streaming={was_streaming}; restored={restored}; "
-               f"classification={classify_failure(started, focus, logs)}; {detail}")
+               f"classification={classifications}; {detail}")
     return record("kill-relaunch", passes == 5, f"{passes}/5 successful; each requires fresh SESSION_START and streaming")
 
 
 def finish(workdir: Path, success: bool | None = None) -> int:
-    if success is None:
-        success = all(r["ok"] for r in results)
+    recorded_success = all(r["ok"] for r in results)
+    success = recorded_success if success is None else bool(success and recorded_success)
     report = {
         "success": success,
         "environment": "emulator (CI)",

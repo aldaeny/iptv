@@ -38,6 +38,7 @@ class StabilizationTests(unittest.TestCase):
     def test_separate_failure_evidence(self):
         self.assertEqual(validation.classify_failure(False, "com.android.permissioncontroller", {}), ["activity launch failure", "system permission dialog"])
         self.assertEqual(validation.classify_failure(True, "MediaProjection", {}), ["MediaProjection selector"])
+        self.assertEqual(validation.classify_failure(True, "com.android.systemui", {}, "Start recording or casting"), ["MediaProjection selector"])
         self.assertIn("crash evidence", validation.classify_failure(True, "", {"crash": "FATAL EXCEPTION\nProcess: app.drivelink.cast"}))
         self.assertIn("ANR evidence", validation.classify_failure(True, "", {"events": "am_anr: app.drivelink.cast"}))
         self.assertEqual(validation.classify_failure(True, "launcher", {}), ["no classified failure evidence"])
