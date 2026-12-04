@@ -356,7 +356,9 @@ jobs:
           (cd DriveLink/receiver-dilink && ./gradlew --no-daemon jacocoTestReport) > "$RUNNER_TEMP/jacoco-receiver.log" 2>&1 || failed=1
           if [ "$failed" -ne 0 ]; then
             for log in "$RUNNER_TEMP/jacoco-sender.log" "$RUNNER_TEMP/jacoco-receiver.log"; do
-              reason=$(grep -m1 -E '^\* What went wrong|^e: |FAILURE:' "$log" || echo 'see build log artifact')
+              reason=$(grep -A4 '^\* What went wrong' "$log" | head -5 || true)
+              if [ -z "$reason" ]; then reason=$(grep -E '^e: ' "$log" | head -5 || true); fi
+              if [ -z "$reason" ]; then reason='see build log artifact'; fi
               echo "::error title=JaCoCo failed::$(basename "$log"): $reason"
             done
             exit 1

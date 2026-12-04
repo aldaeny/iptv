@@ -722,20 +722,8 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         shell("am", "force-stop", PKG)
         time.sleep(2)
         shell("wm", "dismiss-keyguard")
-        started = adb("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
+        adb("shell", "am", "start", "-S", "-W", "-n", ACTIVITY, timeout=40)
         time.sleep(3)
-        if not app_pid():
-            print(
-                f"::error title=reconnect am start::rc={started.returncode} "
-                f"out={started.stdout.strip()[:300]} err={started.stderr.strip()[:200]}",
-                flush=True,
-            )
-            # Fallback: launcher-intent start (same route a user tap takes).
-            monkey_out = shell(
-                "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1"
-            )
-            print(f"::error title=reconnect monkey::out={monkey_out[:200]}", flush=True)
-            time.sleep(3)
         deadline = time.time() + 35
         while time.time() < deadline:
             handle_permission_dialogs()
