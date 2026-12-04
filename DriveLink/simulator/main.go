@@ -823,6 +823,25 @@ func (s *SimulatorServer) broadcastJSON(st UIState) {
 	s.clientsMu.Unlock()
 }
 
+// A QoS tick must not restore an obsolete streaming snapshot after the TCP
+// session has ended or been replaced. Serialize the read/update with teardown.
+func (s *SimulatorServer) publishQoSIfCurrent(conn net.Conn, fps int) bool {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut != conn || !s.crypto.IsActive() {
+		return false
+	}
+	s.stateMu.RLock()
+	cur := s.uiState
+	s.stateMu.RUnlock()
+	if cur.State != "streaming" {
+		return false
+	}
+	cur.FPS = fps
+	s.broadcastJSON(cur)
+	return true
+}
+
 func (s *SimulatorServer) broadcastMedia(kind byte, tsUs uint32, payload []byte) {
 	pkt := make([]byte, 9+len(payload))
 	pkt[0] = kind
@@ -1027,12 +1046,7 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 			case <-ticker.C:
 				fps := int(s.framesWin.Swap(0))
 				dropped := int(s.droppedWin.Swap(0))
-				s.stateMu.RLock()
-				cur := s.uiState
-				s.stateMu.RUnlock()
-				if cur.State == "streaming" && s.crypto.IsActive() {
-					cur.FPS = fps
-					s.broadcastJSON(cur)
+				if s.publishQoSIfCurrent(conn, fps) {
 					if fps == 0 {
 						s.sendControl(conn, opKeyframeRequest, nil)
 					}

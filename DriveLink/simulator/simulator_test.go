@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"net/http/httptest"
 	"testing"
 )
@@ -169,5 +170,34 @@ func TestRekeyReportsUnsupported(t *testing.T) {
 	}
 	if s.IsActive() {
 		t.Fatal("failed Rekey must not activate encryption")
+	}
+}
+
+// A tick queued behind teardown must never restore a stale streaming state.
+func TestQoSTickCannotResurrectEndedSession(t *testing.T) {
+	s := NewSimulatorServer()
+	server, peer := net.Pipe()
+	defer server.Close()
+	defer peer.Close()
+	s.tcpOutMu.Lock()
+	s.tcpOut = server
+	s.crypto.mu.Lock()
+	s.crypto.active = true
+	s.crypto.mu.Unlock()
+	s.broadcastJSON(UIState{State: "streaming"})
+	s.tcpOut = nil
+	s.crypto.Reset()
+	s.broadcastJSON(UIState{State: "waiting"})
+	result := make(chan bool, 1)
+	go func() { result <- s.publishQoSIfCurrent(server, 30) }()
+	s.tcpOutMu.Unlock()
+	if <-result {
+		t.Fatal("stale QoS update was published after teardown")
+	}
+	s.stateMu.RLock()
+	state := s.uiState.State
+	s.stateMu.RUnlock()
+	if state != "waiting" {
+		t.Fatalf("ended session resurrected: %s", state)
 	}
 }
