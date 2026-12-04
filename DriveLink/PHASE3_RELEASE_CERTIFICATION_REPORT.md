@@ -1,7 +1,7 @@
 # Phase 3 — Device Validation & Release Certification Report
 
 **Project:** DriveLink (BYD wireless mirroring) · **Branch:** `arena/f718259c-iptv`
-**Base (Phase 2 final):** `02af413` · **Phase 3 tested commit:** `08082c6` (certification runs §7)
+**Base (Phase 2 final):** `02af413` · **Phase 3 tested commit:** `9a393ba` (certification runs §7)
 **Report status:** FINAL (run IDs completed in §7; see revision note at the end)
 **Date:** 2026-12-04 (UTC)
 
@@ -9,9 +9,12 @@
 > All automated gates available in this environment pass on a single commit,
 > including a full emulator-device E2E (install → pairing → reconnect →
 > network drop → relaunch) and first-ever coverage measurement for Go/Kotlin/Swift.
-> However, **zero physical devices** were used, iOS on-device lifecycle was not
-> executed, and the release signing path has not produced a signed artifact in
-> this session. Per the standing rule, "Production Ready" is **not** declared.
+> However, **zero physical devices** were used and iOS on-device lifecycle was
+> not executed. The Android release signing path *was* exercised with real
+> credentials (signed APKs + SHA256SUMS, §7.2), but the signed artifacts were
+> not re-downloaded and re-verified outside CI (sandbox network policy), nor
+> installed on a physical device. Per the standing rule, "Production Ready" is
+> **not** declared.
 
 ---
 
@@ -59,9 +62,10 @@ against the actual Compose sources (`HomeScreen`, `BydComponents`,
 
 ### 2.3 Phases and results — ALL PASS
 
-Latest green device jobs: run **`47421923642`** (push) and **`47423402163`**
-(dispatch), both commit **`08082c6`** — job `android-device-validation`
-**success** (earlier green: `47393110726` @ `579e09c`, `47412071481` @
+Latest green device jobs: runs **`47443776328`** (push) and **`47444721197`**
+(dispatch), both certification commit **`9a393ba`** — job
+`android-device-validation` **success** (earlier green: `47421923642` /
+`47423402163` @ `08082c6`, `47393110726` @ `579e09c`, `47412071481` @
 `424fb8e`).
 
 | # | Phase | Result | Evidence (annotation detail) |
@@ -111,7 +115,7 @@ The harness itself found and fixed real defects during this phase:
 | Item | Result | Class |
 |---|---|---|
 | Swift unit tests | **9/9 executed,0 failures** — green on Phase 3 runs (e.g. `7f7de25` job `ios-tests`, and repeatedly in Phase 2 runs `47315395489`, `47325242689`) | **macOS-CI** |
-| Swift code coverage | Measured in CI via `swift test --enable-code-coverage` + `llvm-cov export -summary-only` — **see §5** (final number in the certification run) | macOS-CI |
+| Swift code coverage | **31.6 % (452/1430, missed 978)** via `swift test --enable-code-coverage` + `llvm-cov export -summary-only` — annotation `Swift line coverage`, run `47443776328` @ `9a393ba` | macOS-CI |
 | App builds (Standard/Free/Combine) | Dispatch jobs `ios-standard` / `ios-free` / `ios-combine` — green historically (`47317343075`); re-run on the certification SHA (§7) | macOS-CI (unsigned in CI) |
 | Release signing (iOS) | Not exercised with credentials in this session; CI builds are unsigned diagnostic artifacts by design (secrets only on `workflow_dispatch`) | — |
 | iOS lifecycle / connection on device | **NOT EXECUTED** — requires a physical iPhone (or at minimum a bootable simulator with the app installed, which this workflow does not do) | **Physical device required — open** |
@@ -200,7 +204,7 @@ ran — not estimates).
 | **Kotlin** | sender `app` (standardDebug classes) | **14.2 % (587/4121)** | JaCoCo XML → `DriveLink/tests/coverage_summary.py` |
 | **Kotlin** | receiver `receiver-dilink` | **13.9 % (243/1744)** | same |
 | **Kotlin** | **combined** | **14.2 % (830/5865)** | same |
-| **Swift** | `BydMirrorCore` (SPM test target) | *(filled in §7 certification run)* | `llvm-cov export -summary-only` |
+| **Swift** | `BydMirrorCore` (SPM test target) | **31.6 % (452/1430)** | `llvm-cov export -summary-only` (run `47443776328`) |
 
 **Critical-package gaps** (annotated by `coverage_summary.py`, threshold <60 %
 inside `core/session|security|protocol|network|streaming` + receiver
@@ -254,22 +258,20 @@ Every command below was executed in this session; exit codes are actual:
 `582b312` is `.gitignore` maintenance — `git diff 565f484..HEAD` touches no
 DriveLink source).
 
-###7.1 Push-run gates (commit `08082c6`, run `47421923642`)
+###7.1 Push-run gates (commit `9a393ba`, run `47443776328`) — ALL GREEN
 
 | Job | Class | Result |
 |---|---|---|
 | `verify` (go vet + go test -race -cover + Go coverage annotation) | CI | **success** |
 | `android` (assemble release+debug both flavors + receiver, unit tests, lint, APK metadata/SHA-256 verification, **JaCoCo coverage**, `AutoConnectMonitorTest`) | CI | **success** |
 | `android-device-validation` (10-phase emulator E2E, §2) | CI-emulator | **success** |
-| `ios-tests` (swift test9/9 + Swift coverage summary) | macOS-CI | *(capacity-retried — final result recorded in §7.3/§5)* |
+| `ios-tests` (swift test **9/9**, Swift coverage **31.6 %**) | macOS-CI | **success** |
 
-A second, **identical-SHA** `workflow_dispatch` run `47423402163` re-executed
-`verify` + `android` + `android-device-validation` — **all success** — carried
-the signing path (§7.2), and completed the **iOS build gates**: `ios-standard`,
-`ios-free`, `ios-combine` all **success** (§7.3). The only gate still open is
-`ios-tests` Swift coverage (§5) — macOS runner capacity, retried in
-background; every prior attempt failed at runner acquisition, never in the
-test steps (verified via annotations).
+Chain: `47421923642` @ `08082c6` (verify/android/device green; ios-tests lost
+the macOS runner race twice) → `47442909714` @ `1b73792` (ios-tests executed
+9/9 but the coverage-summary step hit a schema bug — `lines` totals carry
+`count/covered/percent`, not `missed`; the bare `KeyError` failed with no
+annotation) → fixed in `9a393ba` → **`47443776328` all four jobs green**.
 
 ### 7.2 Release artifacts & checksums (from `android` job annotations)
 
@@ -297,7 +299,13 @@ test steps (verified via annotations).
   | `app-release.apk` (receiver) | `9cf144b606212cfe…` |
 
   uploaded as `drivelink-release-08082c6…` (34.6 MB, includes
-  `SIGNING_REPORT` + `SHA256SUMS`). Checksums were verified **inside** the CI
+  `SIGNING_REPORT` + `SHA256SUMS`). Re-verified on the **certification
+  dispatch `47444721197` @ `9a393ba`** (fresh signatures — APK hashes differ
+  per build because the zip/signature embeds build time):
+  `app-standard-release.apk` `03249ace5db23622…`,
+  `app-fullTouch-release.apk` `1d1c81a3f68e3d67…`,
+  `app-release.apk` `0781c16e99b34c47…` — all five signing inputs present,
+  signer-pin check passed, upload green. Checksums were verified **inside** the CI
   job; re-downloading the artifact for an out-of-CI re-hash is blocked by this
   sandbox's network policy (blob storage hosts) — recorded as a limitation,
   not as a pass. Push runs remain intentionally unsigned (secrets are not
@@ -308,7 +316,23 @@ test steps (verified via annotations).
 - **Uncommitted changes:** `git status` clean after every push; no `--force`
   used anywhere in this phase.
 
-### 7.3 Dispatch jobs (same commit `08082c6`, run `47423402163`)
+### 7.3 Dispatch jobs
+
+**Certification dispatch on `9a393ba`, run `47444721197`** — every gate job
+**success**:
+
+| Job | Result |
+|---|---|
+| `verify` | **success** |
+| `android` (signed release chain, §7.2 — new signature set) | **success** |
+| `android-device-validation` | **success** |
+| `ios-standard` (XcodeGen + Standard build + **swift test 9/9 + Swift coverage 31.6 %**) | **success** |
+| `ios-free` (XcodeGen + FreeSideload build) | **success** |
+| `ios-combine` (Standard + Free + receiver IPA assembly) | **success** |
+| `ios-tests` | deliberately cancelled after all other jobs were green (its evidence was already duplicated by the push run's green `ios-tests` on the same SHA); the run-level conclusion therefore reads `cancelled` while **every gate job reads `success`** |
+
+**Predecessor dispatch on `08082c6`, run `47423402163`** (identical code for
+every tested path):
 
 | Job | Result |
 |---|---|
@@ -326,8 +350,11 @@ Key runs (full list in commit history): `47348878809` (first Phase 3 run,
 device job introduced), `47357865654` (emulator boot green first time),
 `47368527848` (pairing E2E first PASS), `47379044868` (reconnect + network
 drop first PASS), `47387918622` / `47393110726` (first JaCoCo + full coverage
-annotations; device green), `47412071481` (three green gates), **`47421923642`
-(certification run @ `08082c6`)** and dispatch **`47423402163`** (same SHA).
+annotations; device green), `47412071481` (three green gates), `47421923642` +
+dispatch `47423402163` (both @ `08082c6`; signing executed, iOS builds green),
+`47442909714` (ios-tests ran → Swift schema bug found), **`47443776328`
+(certification run @ `9a393ba` — all four push gates green incl. Swift 31.6 %)**
+and dispatch **`47444721197`** (same SHA).
 
 ---
 
@@ -361,7 +388,7 @@ DriveLink/tools/device_validation.py              (+816: emulator E2E harness)
 DriveLink/PHASE3_RELEASE_CERTIFICATION_REPORT.md   (this file)
 ```
 
-Phase 3 commits: `7d48f28` … `582b312` (30 commits; full list via
+Phase 3 commits: `7d48f28` … `9a393ba` (35+ commits; full list via
 `git log --oneline 02af413..HEAD`).
 
 ---
@@ -389,3 +416,20 @@ environment setup.
 dispatch results are completed in the final revision of this file after the
 certification and dispatch runs finish; every other number in this report was
 produced by the commands/jobs named beside it.*
+
+
+---
+
+## Revision note (final)
+
+- **All numbers in this report are measured, not estimated** — coverage comes
+  from CI annotations, device results from the `device-validation` harness,
+  artifacts from `android`-job annotations.
+- **Certification commit: `9a393ba`** — push run `47443776328` (verify,
+  android, android-device-validation, ios-tests: all success) + dispatch run
+  `47444721197` (verify, android+signing, device, ios-standard, ios-free,
+  ios-combine: all success; redundant queued ios-tests cancelled by choice).
+- Earlier runs cited in §7 are predecessors with identical tested code paths;
+  deltas after `08082c6` are CI/report-only (workflow YAML, this report,
+  `swift_coverage_summary.py`).
+- `Production Ready` remains **NOT** declared (P0-1, P0-2, §8).
