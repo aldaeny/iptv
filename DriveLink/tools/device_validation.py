@@ -797,7 +797,9 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
                         if re.search(r"[EW] DriveLink:\s*\S", line)
                         or " FATAL EXCEPTION" in line]
             if relevant:
-                det2 += "; diagnostics=" + " | ".join(relevant[-8:])[:1200]
+                # Keep exception headers, not just trailing Android stack frames.
+                headers = [line for line in relevant if not re.search(r"DriveLink:\s*(?:at |\.\.\. )", line)]
+                det2 += "; diagnostics=" + " | ".join(headers[:8])[:1500]
             try:
                 det2 += f"; simulator_state={sim_status(workdir).get('state', 'unknown')}"
             except Exception:
