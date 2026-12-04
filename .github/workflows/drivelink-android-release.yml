@@ -352,11 +352,12 @@ jobs:
         run: |
           set -o pipefail
           failed=0
-          (cd DriveLink/android && ./gradlew --no-daemon jacocoTestReport) > "$RUNNER_TEMP/jacoco-sender.log" 2>&1 || failed=1
-          (cd DriveLink/receiver-dilink && ./gradlew --no-daemon jacocoTestReport) > "$RUNNER_TEMP/jacoco-receiver.log" 2>&1 || failed=1
+          (cd DriveLink/android && ./gradlew --no-daemon --stacktrace jacocoTestReport) > "$RUNNER_TEMP/jacoco-sender.log" 2>&1 || failed=1
+          (cd DriveLink/receiver-dilink && ./gradlew --no-daemon --stacktrace jacocoTestReport) > "$RUNNER_TEMP/jacoco-receiver.log" 2>&1 || failed=1
           if [ "$failed" -ne 0 ]; then
             for log in "$RUNNER_TEMP/jacoco-sender.log" "$RUNNER_TEMP/jacoco-receiver.log"; do
-              reason=$(grep -A14 '^\* What went wrong' "$log" | head -15 | tr '\n' ';' || true)
+              reason=$(grep -E 'Caused by:' "$log" | head -6 | tr '\n' ';' || true)
+              if [ -z "$reason" ]; then reason=$(grep -A14 '^\* What went wrong' "$log" | head -15 | tr '\n' ';' || true); fi
               if [ -z "$reason" ]; then reason=$(grep -E '^e: ' "$log" | head -8 | tr '\n' ';' || true); fi
               if [ -z "$reason" ]; then reason='see build log artifact'; fi
               echo "::error title=JaCoCo failed::$(basename "$log"): $reason"
