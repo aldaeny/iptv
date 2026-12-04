@@ -214,9 +214,15 @@ jobs:
           (cd DriveLink/android && ./gradlew --no-daemon --stacktrace :app:assembleStandardDebug :app:assembleFullTouchDebug)
           (cd DriveLink/receiver-dilink && ./gradlew --no-daemon --stacktrace :app:assembleDebug)
           bash DriveLink/tools/verify-android-build.sh debug DriveLink "$RUNNER_TEMP/drivelink-debug"
-      - name: Smoke test release-signed APKs (skip on unsigned — no KVM in GitHub Actions)
+      - name: Enable KVM for signed APK smoke test
         if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'release'
-        continue-on-error: true
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm || { echo '::error::KVM unavailable for signed APK smoke test'; exit 1; }
+      - name: Smoke test release-signed APKs
+        if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'release'
         env:
           ANDROID_SERIAL: emulator-5554
         run: |
@@ -233,14 +239,12 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb start-server
           adb devices -l
-          args=()
-          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then args+=(-accel off); fi
-          "$ANDROID_HOME/emulator/emulator" "${args[@]}" -avd drivelink-test -port 5554 -skin 480x800 -no-boot-anim -no-window -no-audio -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd drivelink-test -port 5554 -skin 480x800 -no-boot-anim -no-window -no-audio -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
           deadline=$((SECONDS + 900))
           until [[ $(timeout 8s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
-            if ! kill -0 "$emulator_pid" || (( SECONDS >= deadline )); then echo "::error::Emulator exited or boot deadline reached; KVM fallback=${args[*]:-none}"; tail -50 "$RUNNER_TEMP/emulator.log"; grep -Ei "ERROR +[|]|PANIC|FATAL|No space left" "$RUNNER_TEMP/emulator.log" | tail -8 | sed "s/^/::error::/"; exit 1; fi
+            if ! kill -0 "$emulator_pid" || (( SECONDS >= deadline )); then echo "::error::Emulator exited or boot deadline reached; KVM required"; tail -50 "$RUNNER_TEMP/emulator.log"; grep -Ei "ERROR +[|]|PANIC|FATAL|No space left" "$RUNNER_TEMP/emulator.log" | tail -8 | sed "s/^/::error::/"; exit 1; fi
             sleep 3
           done
           dir="$RUNNER_TEMP/drivelink-release"
@@ -384,7 +388,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'unsigned'
         run: |
           echo '::warning::Unsigned build — artifacts are diagnostic only, not for distribution.'
-          # Allow workflow to complete; publish workflow will gate on signer.
+          exit 1
   ios-tests:
     # Swift unit tests (XCTest via SwiftPM) — runs on every push so the
     # platform-neutral core and its tests are actually executed, not just
@@ -525,7 +529,7 @@ jobs:
     # Build iOS Standard variant (with extensions) - unsigned for CI
     if: github.event_name == 'workflow_dispatch'
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -608,7 +612,7 @@ jobs:
     # Build iOS FreeSideload variant (no extensions) - unsigned for CI
     if: github.event_name == 'workflow_dispatch'
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
