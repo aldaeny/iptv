@@ -9,16 +9,21 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Wi-Fi Direct (P2P) Permissions -->
+    <!-- Wi-Fi Direct (P2P) + Wi-Fi SSID permissions -->
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="tiramisu" />
+    <!-- SSID access on API 29–32 requires fine location (official
+         maxSdkVersion="32" pattern); API 33+ is covered by NEARBY_WIFI_DEVICES
+         above. ACCESS_FINE_LOCATION was previously removed, which left the
+         runtime request permanently denied and SSID detection dead (#29). -->
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
     <uses-permission
         android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="32" />
-    <!-- ACCESS_FINE_LOCATION removed to avoid CoarseFineLocation lint warning;
-         NEARBY_WIFI_DEVICES + ACCESS_COARSE_LOCATION is sufficient for Wi-Fi Direct -->
 
     <!-- Screen Mirroring Foreground Service -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

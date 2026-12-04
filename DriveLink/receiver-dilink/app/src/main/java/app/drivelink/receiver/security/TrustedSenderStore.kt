@@ -47,6 +47,15 @@ class TrustedSenderStore(context: Context) {
     fun isTrusted(fingerprint: String): Boolean =
         prefs.contains(KEY_PREFIX + fingerprint.uppercase())
 
+    /**
+     * Whether [fingerprint] was stored with the always-trust flag (#28).
+     * Auto-approval must key on this flag — mere presence in the store only means
+     * "the device is known" and must never bypass the manual-approve flow.
+     */
+    @Synchronized
+    fun isAlwaysTrusted(fingerprint: String): Boolean =
+        parseAlwaysTrustFlag(prefs.getString(KEY_PREFIX + fingerprint.uppercase(), null))
+
     @Synchronized
     fun list(): List<TrustedSender> = prefs.all.mapNotNull { (key, value) ->
         if (!key.startsWith(KEY_PREFIX) || value !is String) return@mapNotNull null
@@ -69,8 +78,16 @@ class TrustedSenderStore(context: Context) {
         editor.apply()
     }
 
-    private companion object {
+    internal companion object {
         const val PREFS_NAME = "drivelink_trusted_senders"
         const val KEY_PREFIX = "sender."
+
+        /**
+         * Parses a stored "name|epochMs|flag" entry; auto-approve holds only for
+         * an exact flag "1". Null/absent/malformed values yield false (fail-safe:
+         * a broken entry degrades to one-time approval, never to auto-approve).
+         */
+        internal fun parseAlwaysTrustFlag(storedValue: String?): Boolean =
+            storedValue?.split("|", limit = 3)?.getOrNull(2)?.toIntOrNull() == 1
     }
 }

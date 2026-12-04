@@ -55,9 +55,6 @@ const (
 	maxPacketBytes    = 65536
 	kdfInfo           = "BYD-MIRROR-SESSION-KEY-V1"
 
-	// Security: Key rotation interval (1 hour)
-	keyRotationInterval = 3600 * time.Second
-
 	opHelloSyn          byte = 0x01
 	opHelloAck          byte = 0x02
 	opKeyExchangeInit   byte = 0x03
@@ -248,22 +245,17 @@ func (c *CryptoSession) Info() (string, string) {
 	return c.pin, c.fingerprint
 }
 
-// Rekey performs key rotation with a new ephemeral key pair while keeping the same peer.
-func (c *CryptoSession) Rekey(newSalt []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// errRekeyUnsupported documents that BYD-WMP has no rekey opcode: a mid-session
+// key rotation cannot be coordinated with the peer. Forward secrecy comes from
+// the fresh ECDH handshake of every new connection (see Handshake). The previous
+// implementation generated and discarded an ephemeral key while returning nil,
+// which falsely advertised a rotation that never happened on the wire.
+var errRekeyUnsupported = errors.New("rekey unsupported: protocol has no rekey opcode; reconnect for a fresh handshake")
 
-	curve := ecdh.P256()
-	localPriv, err := curve.GenerateKey(cryptorand.Reader)
-	if err != nil {
-		return err
-	}
-	_ = localPriv
-
-	// In a real implementation, this would require a new key exchange with the peer
-	// For forward secrecy, we'd need to exchange new ephemeral keys
-	log.Printf("Key rotation initiated (simulated - full rekey requires peer cooperation)")
-	return nil
+// Rekey reports that mid-session key rotation is intentionally not implemented.
+// It never pretends to succeed: callers must close the session and re-handshake.
+func (c *CryptoSession) Rekey(_ []byte) error {
+	return errRekeyUnsupported
 }
 
 func (c *CryptoSession) IsSessionActive() bool {
@@ -752,8 +744,6 @@ type SimulatorServer struct {
 
 	// Security: Audit logging
 	auditLog *AuditLogger
-	// Security: Key rotation
-	keyRotationTimer *time.Ticker
 }
 
 func NewSimulatorServer() *SimulatorServer {

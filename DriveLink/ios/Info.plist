@@ -20,6 +20,11 @@
     <string>3</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>للاكتشاف والاتصال المباشر بشاشة سيارة BYD عبر Wi-Fi المحلي و P2P.</string>
+    <!-- #29: NEHotspotNetwork.fetchCurrent returns nil unless the app is using
+         CoreLocation with precise-location authorization — this key enables the
+         WhenInUse prompt that AutoConnectCoordinator requests. -->
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>يُستخدم الوصول إلى الموقع أثناء استخدام التطبيق لقراءة اسم شبكة Wi-Fi الحالية، وذلك لتفعيل الاتصال التلقائي عند اقترابك من سيارة BYD.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_byd-mirror._tcp</string>

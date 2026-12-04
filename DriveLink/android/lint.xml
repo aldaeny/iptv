@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <lint>
-    <!-- Suppress CoarseFineLocation: we only declare ACCESS_COARSE_LOCATION (maxSdkVersion 32)
-         NEARBY_WIFI_DEVICES with neverForLocation flag is the modern API 33+ replacement -->
+    <!-- Suppress CoarseFineLocation: FINE and COARSE are declared with
+         maxSdkVersion="32" (SSID on API 29–32 / legacy fallback); NEARBY_WIFI_DEVICES
+         with neverForLocation covers API 33+ -->
     <issue id="CoarseFineLocation" severity="ignore" />
 
     <!-- Suppress UnspecifiedRegisterReceiverFlag: we use ContextCompat.registerReceiver
          with RECEIVER_EXPORTED flag explicitly in WifiP2pTransport.initialize() -->
     <issue id="UnspecifiedRegisterReceiverFlag" severity="ignore" />
 
-    <!-- Suppress MissingPermission: we use @SuppressLint on the specific methods that
-         require runtime permissions which are already granted via manifest -->
+    <!-- Suppress MissingPermission: Wi-Fi P2P calls are guarded at runtime by
+         WifiP2pTransport.hasWifiP2pPermission(), and the microphone path is
+         guarded by the startup permission request plus the call-site runCatching
+         in MirrorForegroundService -->
     <issue id="MissingPermission" severity="ignore" />
 
     <!-- Suppress SimplifiableIfStatement: UI code uses explicit when/if for readability -->

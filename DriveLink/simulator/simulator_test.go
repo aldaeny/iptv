@@ -146,3 +146,10 @@ func TestTouchUIRequiresLocalOrigin(t *testing.T) {
 		t.Fatal("unrelated page accepted")
 	}
 }
+
+func TestRekeyReportsUnsupported(t *testing.T) {
+	var s CryptoSession
+	if err := s.Rekey([]byte("salt")); err == nil {
+		t.Fatal("Rekey must report that the protocol has no rekey opcode instead of silently succeeding")
+	}
+}

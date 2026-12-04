@@ -184,6 +184,11 @@ class MirrorViewModel(application: Application) : AndroidViewModel(application) 
         _autoConnectEnabled.value = enabled
     }
 
+    /** Called from MainActivity once the location/nearby permission is granted (#49). */
+    fun onWifiPermissionGranted() {
+        autoConnectMonitor.refresh()
+    }
+
     fun setPreferredCodec(codec: VideoCodec) {
         MirrorSessionCoordinator.setPreferredCodec(codec)
     }
