@@ -197,23 +197,6 @@ jobs:
           (cd DriveLink/receiver-dilink && ./gradlew --continue --no-daemon --stacktrace \
             :app:assembleRelease :app:testDebugUnitTest :app:lintDebug) 2>&1 | tee "$logs/receiver.log" || failed=1
           exit "$failed"
-      - name: Kotlin coverage (JaCoCo)
-        run: |
-          set -o pipefail
-          (cd DriveLink/android && ./gradlew --no-daemon jacocoTestReport)
-          (cd DriveLink/receiver-dilink && ./gradlew --no-daemon jacocoTestReport)
-          python3 DriveLink/tests/coverage_summary.py 2>&1 | tee "$RUNNER_TEMP/kotlin-coverage.log"
-      - name: Upload coverage reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-reports-${{ github.sha }}
-          path: |
-            DriveLink/android/app/build/reports/jacoco/**
-            DriveLink/receiver-dilink/app/build/reports/jacoco/**
-            ${{ runner.temp }}/kotlin-coverage.log
-          if-no-files-found: warn
-          retention-days: 30
       - name: Verify packages, versions, signing and SHA-256
         env:
           DRIVELINK_SIGNER_SHA256: ${{ vars.DRIVELINK_SIGNER_SHA256 }}
@@ -365,6 +348,33 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Kotlin coverage (JaCoCo)
+        run: |
+          set -o pipefail
+          failed=0
+          (cd DriveLink/android && ./gradlew --no-daemon jacocoTestReport) > "$RUNNER_TEMP/jacoco-sender.log" 2>&1 || failed=1
+          (cd DriveLink/receiver-dilink && ./gradlew --no-daemon jacocoTestReport) > "$RUNNER_TEMP/jacoco-receiver.log" 2>&1 || failed=1
+          if [ "$failed" -ne 0 ]; then
+            for log in "$RUNNER_TEMP/jacoco-sender.log" "$RUNNER_TEMP/jacoco-receiver.log"; do
+              reason=$(grep -m1 -E '^\* What went wrong|^e: |FAILURE:' "$log" || echo 'see build log artifact')
+              echo "::error title=JaCoCo failed::$(basename "$log"): $reason"
+            done
+            exit 1
+          fi
+          python3 DriveLink/tests/coverage_summary.py 2>&1 | tee "$RUNNER_TEMP/kotlin-coverage.log"
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-reports-${{ github.sha }}
+          path: |
+            DriveLink/android/app/build/reports/jacoco/**
+            DriveLink/receiver-dilink/app/build/reports/jacoco/**
+            ${{ runner.temp }}/kotlin-coverage.log
+            ${{ runner.temp }}/jacoco-*.log
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Require an approved signer for release eligibility
         if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'unsigned'
         run: |
@@ -453,15 +463,19 @@ jobs:
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
           AVDMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/avdmanager"
           if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
-          EMULATOR="${ANDROID_HOME}/emulator/emulator"
-          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
-          if [ -z "$SDKMANAGER" ] || [ -z "$AVDMANAGER" ] || [ -z "$EMULATOR" ]; then
-            echo "::error::Android tools not found (sdkmanager='$SDKMANAGER' avdmanager='$AVDMANAGER' emulator='$EMULATOR')"
+          if [ -z "$SDKMANAGER" ] || [ -z "$AVDMANAGER" ]; then
+            echo "::error::Android tools not found (sdkmanager='$SDKMANAGER' avdmanager='$AVDMANAGER')"
             exit 1
           fi
           image='system-images;android-35;google_apis;x86_64'
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "emulator" "platform-tools" "$image" >/dev/null
+          EMULATOR="${ANDROID_HOME}/emulator/emulator"
+          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
+          if [ -z "$EMULATOR" ]; then
+            echo "::error::emulator binary not found after sdkmanager install"
+            exit 1
+          fi
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
