@@ -12,3 +12,5 @@ CLAUDE.md
 # local CI-retry helpers (not repo content)
 .ios_retry.log
 .ios_retry_loop.sh
+.dispatch_ios.log
+.dispatch_ios_loop.sh
