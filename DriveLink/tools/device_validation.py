@@ -87,9 +87,13 @@ def record(phase: str, ok: bool, detail: str) -> bool:
     results.append({"phase": phase, "ok": ok, "detail": detail})
     status = "PASS" if ok else "FAIL"
     print(f"[{status}] {phase}: {detail}")
-    if ok:
+    # GitHub limits annotations per step. Reserve success annotations for the
+    # requested regression phases and all five relaunch attempts; retain every
+    # phase in the JSON/Markdown artifacts and emit every failure as an error.
+    important = phase in ("pairing-e2e", "reconnect-e2e", "network-drop", "network-recovery", "kill-relaunch") or phase.startswith("kill-relaunch-attempt-")
+    if ok and important:
         print(f"::notice title=device-validation {phase}::PASS — {detail}")
-    else:
+    elif not ok:
         print(f"::error title=device-validation {phase}::FAIL — {detail}")
     return ok
 
@@ -900,14 +904,16 @@ def classify_failure(started: bool, focus: str, logs: dict[str, str], ui_text: s
 def connected_network_drop(workdir: Path) -> bool:
     connected = streaming(workdir)
     before = app_pid()
-    shell("svc", "wifi", "disable")
-    time.sleep(4)
+    disabled = adb("shell", "svc", "wifi", "disable")
+    off = wait_for(lambda: "wifi is disabled" in shell("cmd", "wifi", "status").lower(), timeout=20)
     during = app_pid()
-    shell("svc", "wifi", "enable")
-    time.sleep(6)
+    enabled = adb("shell", "svc", "wifi", "enable")
+    on = wait_for(lambda: "wifi is enabled" in shell("cmd", "wifi", "status").lower(), timeout=30)
     after = app_pid()
-    ok = connected and bool(before) and before == during == after
-    return record("network-drop", ok, f"streaming_before={connected}; pid={before}->{during}->{after}")
+    ok = (connected and bool(before) and before == during == after
+          and disabled.returncode == 0 and enabled.returncode == 0 and off and on)
+    return record("network-drop", ok, f"streaming_before={connected}; wifi_off={off}; wifi_on={on}; "
+                  f"commands={disabled.returncode}/{enabled.returncode}; pid={before}->{during}->{after}")
 
 
 def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
