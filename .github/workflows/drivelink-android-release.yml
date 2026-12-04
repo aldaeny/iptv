@@ -489,6 +489,7 @@ jobs:
           set -euo pipefail
           (cd DriveLink/android && ./gradlew --no-daemon :app:assembleStandardDebug)
           (cd DriveLink/simulator && go build -trimpath -o "$RUNNER_TEMP/byd-sim" .)
+          go build -trimpath -o "$RUNNER_TEMP/android-go-mtls-fixture" DriveLink/tests/fixtures/android_go_mtls_receiver.go
       - name: Boot emulator
         run: |
           set -euo pipefail
@@ -526,9 +527,15 @@ jobs:
           adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done'
           echo "boot completed"
-      - name: Run Android Keystore instrumentation tests
+      - name: Run Android Keystore and Go mTLS instrumentation tests
         run: |
-          set -o pipefail
+          set -euo pipefail
+          "$RUNNER_TEMP/android-go-mtls-fixture" > "$RUNNER_TEMP/android-go-mtls-fixture.log" 2>&1 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          adb reverse tcp:48000 tcp:48000
+          adb reverse tcp:48001 tcp:48001
+          adb reverse tcp:48002 tcp:48002
           (cd DriveLink/android && ./gradlew --no-daemon :app:connectedStandardDebugAndroidTest) 2>&1 | tee android-instrumentation.log
       - name: Run device validation phases
         run: |
@@ -547,6 +554,7 @@ jobs:
           path: |
             device-validation.log
             android-instrumentation.log
+            ${{ runner.temp }}/android-go-mtls-fixture.log
             DriveLink/android/app/build/reports/androidTests/connected/
             DriveLink/android/app/build/outputs/androidTest-results/connected/
             ${{ runner.temp }}/device-validation/
