@@ -20,6 +20,7 @@ def load(name, path):
 
 validation = load("device_validation", ROOT / "tools/device_validation.py")
 swift = load("swift_coverage", ROOT / "tests/swift_coverage_summary.py")
+release = load("verify_release", ROOT / "tests/verify_release.py")
 
 class StabilizationTests(unittest.TestCase):
     def test_start_requires_ok_correct_activity_and_zero_exit(self):
@@ -143,6 +144,25 @@ class StabilizationTests(unittest.TestCase):
             self.assertEqual(req.method, "POST")
             self.assertEqual(json.loads(req.data), {"token": "a" * 64})
             self.assertEqual(req.get_header("Origin"), "http://127.0.0.1:47812")
+
+    def test_java_type_is_resolved_for_kotlin_imports_without_masking_missing_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "android/app/src/main/java/app/drivelink/cast"
+            source.mkdir(parents=True)
+            (source / "Provided.java").write_text("package app.drivelink.cast;\npublic final class Provided {}\n")
+            consumer = source / "Consumer.kt"
+            consumer.write_text("package app.drivelink.cast\nimport app.drivelink.cast.Provided\nimport app.drivelink.cast.Missing\n")
+            saved_fails, saved_notes = release.FAILS[:], release.NOTES[:]
+            try:
+                release.FAILS.clear(); release.NOTES.clear()
+                with patch.object(release, "ROOT", root):
+                    release.check_kotlin_imports()
+                self.assertEqual(len(release.FAILS), 1)
+                self.assertIn("Missing", release.FAILS[0])
+            finally:
+                release.FAILS[:] = saved_fails
+                release.NOTES[:] = saved_notes
 
     def test_swift_llvm_cov_schema_and_empty(self):
         with tempfile.TemporaryDirectory() as tmp:

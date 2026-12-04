@@ -10,7 +10,7 @@ import ReplayKit
 public final class DirectMirrorSession: @unchecked Sendable {
 
     private let protocolWrapper = BydProtocolWrapper()
-    private let transport = PeerTransportClient()
+    private let transport: PeerTransportClient
     private var videoEncoder: HardwareVideoEncoder?
     private var audioEncoder: AudioAacEncoder?
     private var pingTimer: DispatchSourceTimer?
@@ -37,7 +37,9 @@ public final class DirectMirrorSession: @unchecked Sendable {
     public var onReconnecting: (@Sendable (BydDevice, Int) -> Void)?
     public var onDisconnected: (@Sendable (String?) -> Void)?
 
-    public init() {}
+    public init(controlSecurity: PeerControlSecurity = .legacy) {
+        transport = PeerTransportClient(controlSecurity: controlSecurity)
+    }
 
     public func start(
         device: BydDevice,

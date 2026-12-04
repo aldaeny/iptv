@@ -218,6 +218,12 @@ func TestMutualTLSConfigurationFailsClosed(t *testing.T) {
 		ln.Close()
 		t.Fatal("secure mode fell back to legacy")
 	}
+	t.Setenv("DRIVELINK_DEPLOYMENT_MODE", "production")
+	if ln, err := controlListener(); err == nil {
+		ln.Close()
+		t.Fatal("production mode must remain blocked until key provisioning and revocation exist")
+	}
+	t.Setenv("DRIVELINK_DEPLOYMENT_MODE", "development")
 	t.Setenv("DRIVELINK_SIMULATOR_MTLS", "true")
 	if ln, err := controlListener(); err == nil {
 		ln.Close()

@@ -193,6 +193,19 @@ def check_kotlin_imports() -> None:
                 re.M,
             ):
                 declared.add((match.group(1), name))
+        # Kotlin callers may import a Java type compiled in the same module.
+        # Register actual declared Java top-level types, not filename guesses.
+        for path in src_root.rglob("*.java"):
+            text = path.read_text()
+            match = re.search(r"^package\s+([\w.]+)\s*;", text, re.M)
+            if not match:
+                fail(f"{path.relative_to(ROOT)}: missing Java package declaration")
+                continue
+            for name in re.findall(
+                r"^(?:public |abstract |final |sealed |non-sealed )*(?:class|interface|enum|record)\s+([A-Za-z_]\w*)",
+                text, re.M,
+            ):
+                declared.add((match.group(1), name))
         generated = {f"{pkg}.BuildConfig", f"{pkg}.R"}
         for path in files:
             for imp in re.findall(r"^import\s+([\w.]+)", path.read_text(), re.M):

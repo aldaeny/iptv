@@ -81,6 +81,12 @@ func mutualTLSClientConfig(identity tls.Certificate, trustedServerCA *x509.CertP
 // start a legacy listener. Never ship private keys or trust material in Git.
 func controlListener() (net.Listener, error) {
 	var config *tls.Config
+	deployment := os.Getenv("DRIVELINK_DEPLOYMENT_MODE")
+	// The simulator has no secure key provisioning or revocation service yet.
+	// Refuse a production label rather than accidentally enabling legacy mode.
+	if deployment != "" && deployment != "development" {
+		return nil, errors.New("only development mode is implemented; production is unavailable")
+	}
 	mode := os.Getenv("DRIVELINK_SIMULATOR_MTLS")
 	if mode != "" && mode != "1" {
 		return nil, errors.New("DRIVELINK_SIMULATOR_MTLS must be unset or 1")

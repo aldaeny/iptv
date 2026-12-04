@@ -90,12 +90,24 @@ jobs:
         with:
           go-version: "1.22"
           cache: false
+      - name: Set up Java 17 for sender-to-Go TLS integration
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Go simulator unit tests (race detector) + reproducible binaries
         run: |
           set -o pipefail
+          mkdir -p "$RUNNER_TEMP/drivelink-mtls-classes"
+          javac -d "$RUNNER_TEMP/drivelink-mtls-classes" \
+            DriveLink/android/app/src/main/java/app/drivelink/cast/core/transport/MutualTlsControlSocketFactory.java \
+            DriveLink/android/app/src/test/java/app/drivelink/cast/core/transport/MutualTlsInteropHarness.java
+          export DRIVELINK_MTLS_JAVA_TEST_CLASSES="$RUNNER_TEMP/drivelink-mtls-classes"
           cd DriveLink/simulator
           go vet ./...
           go test -race -v -coverprofile=cover.out -covermode=atomic ./... 2>&1 | tee ../../go-test.log
+          go test -run '^$' -fuzz '^FuzzMalformedHandshake$' -fuzztime=5s -parallel=2
+          go test -run '^$' -fuzz '^FuzzIdentityAndFrameParsers$' -fuzztime=5s -parallel=2
           go tool cover -func=cover.out | tee -a ../../go-test.log
           go_total=$(go tool cover -func=cover.out | tail -1 | awk '{print $NF}')
           echo "::notice title=Go line coverage::$go_total"
@@ -513,6 +525,10 @@ jobs:
           adb wait-for-device
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done'
           echo "boot completed"
+      - name: Run Android Keystore instrumentation tests
+        run: |
+          set -o pipefail
+          (cd DriveLink/android && ./gradlew --no-daemon :app:connectedStandardDebugAndroidTest) 2>&1 | tee android-instrumentation.log
       - name: Run device validation phases
         run: |
           set -o pipefail
@@ -529,6 +545,9 @@ jobs:
           name: device-validation-${{ github.sha }}
           path: |
             device-validation.log
+            android-instrumentation.log
+            DriveLink/android/app/build/reports/androidTests/connected/
+            DriveLink/android/app/build/outputs/androidTest-results/connected/
             ${{ runner.temp }}/device-validation/
             ${{ runner.temp }}/emulator.log
           if-no-files-found: warn
