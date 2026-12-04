@@ -51,7 +51,8 @@ class NsdDiscoveryRaceTest {
         val workers = (0 until threadsPerHost).map { t ->
             thread {
                 repeat(upsertsPerThread) { i ->
-                    val host = "10.$t.$((i / 256) % 256}.${i % 256}"
+                    // All 1200 hosts are distinct: 10.<t>.<i/256>.<i%256>.
+                    val host = "10.$t.${(i / 256) % 256}.${i % 256}"
                     manager.upsertDevice(device(id = "dev-$t-$i", host = host))
                 }
             }
@@ -66,13 +67,15 @@ class NsdDiscoveryRaceTest {
     }
 
     @Test
-    fun distinctHostsCoexistWhileSameHostStaysUnique() {
+    fun distinctHostsCoexistWhileSameHostFlipsToTheNewAnnouncement() {
         val manager = NsdDiscoveryManager(ApplicationProvider.getApplicationContext())
-        manager.upsertDevice(device(id = "a@10.0.0.1", host = "10.0.0.1"))
-        manager.upsertDevice(device(id = "b@10.0.0.2", host = "10.0.0.2"))
-        manager.upsertDevice(device(id = "a2@10.0.0.1", host = "10.0.0.1"))
+        manager.upsertDevice(device(id = "a@10.0.0.1", host = "10.0.0.1", name = "NSD-Name"))
+        manager.upsertDevice(device(id = "b@10.0.0.2", host = "10.0.0.2", name = "NSD-Name"))
+        // Same host announced again under a different name (the NSD<->beacon
+        // flip): the row must be replaced, not duplicated or skipped.
+        manager.upsertDevice(device(id = "beacon-10.0.0.1", host = "10.0.0.1", name = "Beacon-Name"))
         assertEquals(2, manager.services.value.size)
-        assertTrue(manager.services.value.any { it.id == "a2@10.0.0.1" })
+        assertTrue(manager.services.value.any { it.id == "beacon-10.0.0.1" })
         assertFalse(manager.services.value.any { it.id == "a@10.0.0.1" })
     }
 }
