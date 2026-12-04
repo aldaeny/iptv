@@ -182,6 +182,13 @@ def app_pid() -> str:
     return shell("pidof", PKG)
 
 
+def crash_evidence() -> str:
+    """FATAL EXCEPTION lines from the dedicated crash logcat buffer."""
+    out = shell("logcat", "-d", "-b", "crash", "-t", "80") or ""
+    lines = [ln for ln in out.splitlines() if ln.strip()][:40]
+    return " | ".join(lines[-25:]) if lines else "crash buffer empty"
+
+
 def wait_for(predicate, timeout: float, interval: float = 1.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -428,16 +435,22 @@ def open_manual_ip_dialog(workdir: Path) -> tuple[bool, str]:
     Returns (ok, detail). On failure the visible UI texts are persisted to
     the workdir artifact for post-mortem.
     """
+    if not app_in_foreground():
+        return False, f"app not foreground before opener (focus={current_focus()[:140]})"
     opened = tap_text(T_MANUAL_IP, timeout=6)
     if not opened:
         for _ in range(5):
+            if not app_in_foreground():
+                return False, f"app lost focus while scrolling (focus={current_focus()[:140]})"
             shell("input", "swipe", "240", "640", "240", "200", "300")
             time.sleep(1)
             if tap_text(T_MANUAL_IP, timeout=3):
                 opened = True
                 break
-    if not opened and tap_text(T_SETTINGS_NAV, timeout=6):
+    if not opened and app_in_foreground() and tap_text(T_SETTINGS_NAV, timeout=6):
         for _ in range(4):
+            if not app_in_foreground():
+                return False, f"app lost focus in settings (focus={current_focus()[:140]})"
             if tap_text(T_MANUAL_SETTINGS, timeout=3):
                 opened = True
                 break
@@ -588,15 +601,25 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         time.sleep(3)
         handle_permission_dialogs()
         wait_for(app_in_foreground, timeout=20, interval=1)
+        if not app_in_foreground() or not app_pid():
+            # Persist the full logcat for the artifact, then fail fast with
+            # the crash-buffer excerpt instead of wandering the launcher.
+            full = shell("logcat", "-d", "-t", "400") or ""
+            (workdir / "reconnect-logcat.txt").write_text(full)
+            rec2 = record(
+                "reconnect-e2e",
+                False,
+                f"app did not come back after relaunch (focus={current_focus()[:140]})"
+                + f"; crash={crash_evidence()[:600]}",
+            )
+            return rec1 and rec2
         ok2, det2 = run_pin_cycle(workdir, sim_log, "reconnect", session_starts=2)
         alive = bool(app_pid())
         if not alive:
-            logcat = shell("logcat", "-d", "-t", "200") or ""
-            crash = [
-                ln for ln in logcat.splitlines()
-                if "FATAL" in ln or "AndroidRuntime" in ln or PKG in ln
-            ][:15]
-            det2 += "; CRASH: " + (" | ".join(crash) if crash else "no crash lines")
+            (workdir / "reconnect-logcat.txt").write_text(
+                shell("logcat", "-d", "-t", "400") or ""
+            )
+            det2 += "; CRASH: " + crash_evidence()[:600]
         rec2 = record(
             "reconnect-e2e",
             ok2 and alive,
