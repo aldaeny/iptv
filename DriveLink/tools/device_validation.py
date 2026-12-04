@@ -986,12 +986,16 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path, expected_identity: str) -
         force = adb("shell", "am", "force-stop", PKG)
         after_stop = process_snapshot()
         stopped = (bool(old_pids) and force.returncode == 0 and process_absent(after_stop))
+        status_history = []
         def prior_session_ended() -> bool:
             try:
-                return sim_status(workdir).get("state") == "waiting"
-            except Exception:
-                return False
+                state = sim_status(workdir).get("state", "unknown")
+            except Exception as exc:
+                state = f"status-error:{type(exc).__name__}"
+            status_history.append(state)
+            return state == "waiting"
         prior_closed = stopped and wait_for(prior_session_ended, timeout=15, interval=1)
+        (workdir / f"kill-relaunch-{attempt}-prior-status.json").write_text(json.dumps(status_history))
         # Count only events after the old process and connection are gone.
         before = session_count(sim_log)
         identity_count_before = len(verified_identities(sim_log))
@@ -1052,7 +1056,7 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path, expected_identity: str) -
         ok = stopped and prior_closed and was_streaming and visible and restored and identity_ok and projection_ok and no_crash_or_anr
         passes += int(ok)
         record(f"kill-relaunch-attempt-{attempt}", ok,
-               f"old_pid={','.join(old_pids) or '-'}; stopped={stopped}; prior_session_closed={prior_closed}; start_ok={started}; exit={proc.returncode}; start={(proc.stdout + proc.stderr).replace(chr(10), ' | ')[:300]}; pid={pid or '-'}; focus={focus[:160]}; resumed={resumed}; "
+               f"old_pid={','.join(old_pids) or '-'}; stopped={stopped}; prior_session_closed={prior_closed}; prior_states={status_history[-5:]}; start_ok={started}; exit={proc.returncode}; start={(proc.stdout + proc.stderr).replace(chr(10), ' | ')[:300]}; pid={pid or '-'}; focus={focus[:160]}; resumed={resumed}; "
                f"previous_streaming={was_streaming}; restored={restored}; same_identity={identity_ok}; full_screen_projection={projection_ok}; "
                f"classification={classifications}; {detail}")
     return record("kill-relaunch", passes == 5, f"{passes}/5 successful; each requires fresh SESSION_START and streaming")

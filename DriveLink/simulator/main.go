@@ -881,6 +881,10 @@ func (s *SimulatorServer) sendControl(conn net.Conn, opcode byte, plain []byte) 
 	}
 	s.tcpOutMu.Lock()
 	defer s.tcpOutMu.Unlock()
+	// A delayed QoS tick must not write using a replaced session's keys.
+	if s.tcpOut != conn {
+		return
+	}
 
 	seq := s.outSeq.Add(1)
 	ts := uint32(time.Now().UnixMicro())
@@ -905,7 +909,16 @@ func (s *SimulatorServer) sendControl(conn net.Conn, opcode byte, plain []byte) 
 			return
 		}
 	}
-	_, _ = conn.Write(append(hdr, body...))
+	// Do not let a half-open peer block session teardown while holding tcpOutMu.
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		log.Printf("Control write deadline failed: %v", err)
+		_ = conn.Close()
+		return
+	}
+	if _, err := conn.Write(append(hdr, body...)); err != nil {
+		log.Printf("Control write failed; closing session: %v", err)
+		_ = conn.Close()
+	}
 }
 
 func (s *SimulatorServer) handleIncomingMedia(opcode byte, ts uint32, payload []byte) {

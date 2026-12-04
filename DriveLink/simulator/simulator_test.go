@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http/httptest"
 	"testing"
@@ -199,5 +200,33 @@ func TestQoSTickCannotResurrectEndedSession(t *testing.T) {
 	s.stateMu.RUnlock()
 	if state != "waiting" {
 		t.Fatalf("ended session resurrected: %s", state)
+	}
+}
+
+func TestControlWriteFailureClosesBrokenConnection(t *testing.T) {
+	s := NewSimulatorServer()
+	server, peer := net.Pipe()
+	defer server.Close()
+	_ = peer.Close()
+	s.tcpOut = server
+	s.sendControl(server, opHeartbeatPong, nil)
+	_, err := server.Read(make([]byte, 1))
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("failed control write must close local connection, got %v", err)
+	}
+}
+
+func TestStaleConnectionCannotSendControl(t *testing.T) {
+	s := NewSimulatorServer()
+	old, oldPeer := net.Pipe()
+	current, currentPeer := net.Pipe()
+	defer old.Close()
+	defer oldPeer.Close()
+	defer current.Close()
+	defer currentPeer.Close()
+	s.tcpOut = current
+	s.sendControl(old, opHeartbeatPong, nil)
+	if seq := s.outSeq.Load(); seq != 0 {
+		t.Fatalf("stale connection advanced current sequence: %d", seq)
 	}
 }
