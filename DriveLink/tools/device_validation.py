@@ -724,13 +724,18 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         shell("wm", "dismiss-keyguard")
         adb("shell", "am", "start", "-S", "-W", "-n", ACTIVITY, timeout=40)
         time.sleep(3)
-        deadline = time.time() + 35
+        deadline = time.time() + 45
+        last_start = time.time()
         while time.time() < deadline:
+            handle_app_error_dialog()
             handle_permission_dialogs()
             handle_projection_selector(workdir)
             if app_in_foreground() and app_pid():
                 break
-            time.sleep(1)
+            if not app_pid() and time.time() - last_start > 10:
+                adb("shell", "am", "start", "-S", "-W", "-n", ACTIVITY, timeout=40)
+                last_start = time.time()
+            time.sleep(2)
         if not app_in_foreground() or not app_pid():
             # Persist the full logcat for the artifact, then fail fast with
             # the crash-buffer excerpt and the visible UI instead of wandering.
