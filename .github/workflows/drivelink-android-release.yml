@@ -198,6 +198,8 @@ jobs:
           (cd DriveLink/receiver-dilink && ./gradlew --continue --no-daemon --stacktrace \
             :app:assembleRelease :app:testDebugUnitTest :app:lintDebug) 2>&1 | tee "$logs/receiver.log" || failed=1
           exit "$failed"
+      - name: Count Android unit test results
+        run: python3 DriveLink/tests/android_test_summary.py
       - name: Verify packages, versions, signing and SHA-256
         env:
           DRIVELINK_SIGNER_SHA256: ${{ vars.DRIVELINK_SIGNER_SHA256 }}

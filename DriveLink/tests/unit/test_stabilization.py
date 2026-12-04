@@ -83,6 +83,53 @@ class StabilizationTests(unittest.TestCase):
         self.assertEqual(chosen(["A single app", "Entire screen"], focus="PopupWindow:abc", allow_menu=True), (10, 0, 18, 8))
         self.assertEqual(chosen([title, "Entire screen", "Start"]), (20, 0, 28, 8))
 
+    def test_force_stop_requires_pidof_no_process_not_adb_error(self):
+        self.assertTrue(validation.process_absent(subprocess.CompletedProcess([], 1, "", "")))
+        self.assertFalse(validation.process_absent(subprocess.CompletedProcess([], 0, "1234", "")))
+        self.assertFalse(validation.process_absent(subprocess.CompletedProcess([], 1, "", "device offline")))
+        self.assertFalse(validation.process_absent(subprocess.CompletedProcess([], 0, "", "")))
+
+    def test_projection_evidence_needs_fullscreen_and_active_owned_projection(self):
+        saved = validation.projection_events[:]
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp)
+                active = subprocess.CompletedProcess([], 0, "Media Projection: \n(app.drivelink.cast, uid=10123): TYPE_SCREEN_CAPTURE\n", "")
+                with patch.object(validation, "adb", return_value=active):
+                    start = len(validation.projection_events)
+                    self.assertFalse(validation.projection_verified(target, "pairing", start))
+                    validation.projection_events.append({"event": "confirm_full_screen", "label": "Start", "ui": "<hierarchy/>"})
+                    self.assertTrue(validation.projection_verified(target, "pairing", start))
+                    self.assertIn("uid=10123", (target / "pairing-media-projection.txt").read_text())
+                with patch.object(validation, "adb", return_value=subprocess.CompletedProcess([], 0, "Media Projection: null", "")):
+                    self.assertFalse(validation.projection_verified(target, "pairing", start))
+        finally:
+            validation.projection_events[:] = saved
+
+    def test_unknown_projection_choice_never_taps_start(self):
+        root = ET.fromstring('<hierarchy><node text="Start recording or casting" bounds="[0,0][8,8]"/><node text="Start" bounds="[10,0][18,8]"/></hierarchy>')
+        with patch.object(validation, "ui_dump", return_value=root), \
+             patch.object(validation, "current_focus", return_value="com.android.systemui"), \
+             patch.object(validation, "tap_bounds") as tap:
+            self.assertFalse(validation.handle_projection_consent())
+            tap.assert_not_called()
+
+    def test_identity_is_extracted_only_from_verified_sender_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sim.log"
+            identity = "A" * 64
+            path.write_text(f"DEVICE_IDENTITY verified: fingerprint={identity} trusted=true\nDEVICE_IDENTITY verification failed\n")
+            self.assertEqual(validation.verified_identities(path), [identity])
+
+    def test_start_failure_persists_complete_streams_and_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(validation, "adb", return_value=subprocess.CompletedProcess([], 7, "full stdout", "full stderr")):
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = validation.run_start_with_evidence(Path(tmp), 2)
+            self.assertEqual(result.returncode, 7)
+            evidence = (Path(tmp) / "kill-relaunch-2-start.txt").read_text()
+            self.assertIn("exit=7\nstdout:\nfull stdout\nstderr:\nfull stderr", evidence)
+
     def test_swift_llvm_cov_schema_and_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "coverage.json"

@@ -72,6 +72,8 @@ RUNTIME_PERMISSION_CANDIDATES = (
 )
 
 results: list[dict] = []
+# Recorded SystemUI decisions; XML is persisted with the device evidence.
+projection_events: list[dict] = []
 
 
 def adb(*args: str, timeout: int = 30, check: bool = False) -> subprocess.CompletedProcess:
@@ -304,7 +306,7 @@ def handle_projection_consent(allow_menu: bool = False) -> bool:
         wanted = choices
     elif labels.intersection(single):
         wanted = single
-    elif labels.intersection(CONSENT_START_LABELS):
+    elif labels.intersection(CONSENT_START_LABELS) and labels.intersection(choices):
         wanted = CONSENT_START_LABELS
     else:
         wanted = choices
@@ -312,6 +314,11 @@ def handle_projection_consent(allow_menu: bool = False) -> bool:
         if (n.get("text") or "").strip() in wanted:
             b = node_bounds(n)
             if b:
+                event = ("confirm_full_screen" if wanted == CONSENT_START_LABELS
+                         else "select_full_screen" if wanted == choices
+                         else "open_screen_choice")
+                projection_events.append({"event": event, "label": (n.get("text") or "").strip(),
+                                          "ui": ET.tostring(root, encoding="unicode")})
                 tap_bounds(b)
                 time.sleep(1)
                 return True
@@ -319,18 +326,7 @@ def handle_projection_consent(allow_menu: bool = False) -> bool:
 
 
 PROJECTION_AFFIRMATIVE_LABELS = (
-    "Start",
-    "Start recording",
-    "Share",
-    "Share now",
-    "Entire screen",
-    "Your entire screen",
-    "بدء",
-    "مشاركة",
-    "ابدأ",
-    "بدء المشاركة",
-    "كل الشاشة",
-    "شاشتك كاملة",
+    "Entire screen", "Your entire screen", "كل الشاشة", "شاشتك كاملة",
 )
 
 
@@ -710,6 +706,7 @@ def run_pin_cycle(
 
 
 def pairing_e2e(simulator: str, workdir: Path) -> bool:
+    projection_before = len(projection_events)
     sim_log = workdir / "simulator.log"
     sim_proc = subprocess.Popen(
         [simulator], stdout=open(sim_log, "w"), stderr=subprocess.STDOUT, text=True
@@ -735,6 +732,16 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             if root is not None:
                 (workdir / "reconnect-blocked-ui.xml").write_text(ET.tostring(root, encoding="unicode"))
             return record("reconnect-e2e", False, f"BLOCKED: projection/permission UI did not settle; focus={current_focus()}; visible={[t for t in texts if t][:25]}")
+
+        projection_ok = projection_verified(workdir, "pairing", projection_before)
+        record("projection-consent", projection_ok,
+               f"full_screen_confirmed={projection_confirmation_since(projection_before)}; active_projection={projection_ok}")
+        if not projection_ok:
+            return False
+        identities = verified_identities(sim_log)
+        if not identities:
+            return record("pairing-identity", False, "BLOCKED: simulator did not verify a stable sender identity")
+        expected_identity = identities[-1]
 
         # Reconnect cycle on the SAME simulator process: tear the session down
         # and run a second full connect to prove reconnection works end-to-end.
@@ -818,7 +825,7 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         # Test kill/relaunch while the session is known to be active. The
         # destructive network test runs afterwards, so a failed network
         # recovery cannot invalidate the kill test's precondition.
-        relaunch_ok = kill_relaunch_cycles(workdir, sim_log)
+        relaunch_ok = kill_relaunch_cycles(workdir, sim_log, expected_identity)
         network_ok = connected_network_drop(workdir)
         network_recovered = streaming(workdir)
         if not network_recovered:
@@ -910,6 +917,47 @@ def classify_failure(started: bool, focus: str, logs: dict[str, str], ui_text: s
     return labels
 
 
+
+def projection_confirmation_since(index: int) -> bool:
+    return any(event["event"] == "confirm_full_screen" for event in projection_events[index:])
+
+
+def projection_verified(workdir: Path, label: str, since: int) -> bool:
+    dump = adb("shell", "dumpsys", "media_projection", timeout=30)
+    (workdir / f"{label}-media-projection.txt").write_text(
+        f"exit={dump.returncode}\nstdout:\n{dump.stdout}\nstderr:\n{dump.stderr}\n")
+    # AOSP's current projection entry is '(package, uid=...): TYPE_SCREEN_CAPTURE'.
+    return (projection_confirmation_since(since) and dump.returncode == 0
+            and re.search(r"\(" + re.escape(PKG) + r",\s*uid=\d+\):", dump.stdout) is not None)
+
+
+def verified_identities(sim_log: Path) -> list[str]:
+    return re.findall(r"DEVICE_IDENTITY verified: fingerprint=([0-9A-Fa-f]{64})\s+trusted=(?:true|false)",
+                      sim_log.read_text(errors="ignore"))
+
+
+def process_snapshot() -> subprocess.CompletedProcess:
+    return adb("shell", "pidof", PKG)
+
+
+def process_absent(proc: subprocess.CompletedProcess) -> bool:
+    # adb returns exit 1 for a successful pidof lookup with no matching process.
+    return proc.returncode == 1 and not proc.stdout.strip() and not proc.stderr.strip()
+
+
+def run_start_with_evidence(workdir: Path, attempt: int) -> subprocess.CompletedProcess:
+    try:
+        proc = adb("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
+    except subprocess.TimeoutExpired as exc:
+        def text(value):
+            return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
+        proc = subprocess.CompletedProcess(exc.cmd, 124, text(exc.stdout), text(exc.stderr) + "\nTimed out after 40 seconds")
+    evidence = f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}\n"
+    (workdir / f"kill-relaunch-{attempt}-start.txt").write_text(evidence)
+    if not launch_succeeded(proc):
+        print(f"=== am start -W full output, attempt {attempt} ===\n{evidence}", flush=True)
+    return proc
+
 def connected_network_drop(workdir: Path) -> bool:
     connected = streaming(workdir)
     before = app_pid()
@@ -925,19 +973,34 @@ def connected_network_drop(workdir: Path) -> bool:
                   f"commands={disabled.returncode}/{enabled.returncode}; pid={before}->{during}->{after}")
 
 
-def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
+def kill_relaunch_cycles(workdir: Path, sim_log: Path, expected_identity: str) -> bool:
     passes = 0
     for attempt in range(1, 6):
         settle_system_dialogs(workdir)
         was_streaming = streaming(workdir)
-        before = session_count(sim_log)
+        projection_before = len(projection_events)
+        before_proc = process_snapshot()
+        old_pids = before_proc.stdout.strip().split() if before_proc.returncode == 0 else []
         # Timestamp limits the diagnostics to this attempt without erasing prior logs.
         since = shell("date", "+%m-%d %H:%M:%S.000")
-        shell("am", "force-stop", PKG)
+        force = adb("shell", "am", "force-stop", PKG)
+        after_stop = process_snapshot()
+        stopped = (bool(old_pids) and force.returncode == 0 and process_absent(after_stop))
+        def prior_session_ended() -> bool:
+            try:
+                return sim_status(workdir).get("state") == "waiting"
+            except Exception:
+                return False
+        prior_closed = stopped and wait_for(prior_session_ended, timeout=15, interval=1)
+        # Count only events after the old process and connection are gone.
+        before = session_count(sim_log)
+        identity_count_before = len(verified_identities(sim_log))
+        (workdir / f"kill-relaunch-{attempt}-stop.txt").write_text(
+            f"pid_before_exit={before_proc.returncode}\npid_before={before_proc.stdout}\n"
+            f"force_exit={force.returncode}\nforce_stdout={force.stdout}\nforce_stderr={force.stderr}\n"
+            f"pid_after_exit={after_stop.returncode}\npid_after={after_stop.stdout}\npid_stderr={after_stop.stderr}\n")
         shell("wm", "dismiss-keyguard")
-        proc = adb("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
-        (workdir / f"kill-relaunch-{attempt}-start.txt").write_text(
-            f"exit={proc.returncode}\n{proc.stdout}\n{proc.stderr}\n")
+        proc = run_start_with_evidence(workdir, attempt)
         started = launch_succeeded(proc)
         deadline = time.time() + 30
         while started and time.time() < deadline:
@@ -955,7 +1018,8 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
         activities = shell("dumpsys", "activity", "activities")
         (workdir / f"kill-relaunch-{attempt}-activities.txt").write_text(activities)
         resumed = has_resumed_main(activities)
-        visible = started and bool(pid) and foreground_verified() and resumed
+        new_pids = pid.split()
+        visible = started and bool(pid) and not set(old_pids).intersection(new_pids) and foreground_verified() and resumed
         restored = False
         detail = "session not attempted"
         if visible and was_streaming:
@@ -968,6 +1032,9 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
             if restored:
                 settle_system_dialogs(workdir)
             restored = restored and bool(app_pid()) and foreground_verified()
+        new_identities = verified_identities(sim_log)[identity_count_before:]
+        identity_ok = bool(new_identities) and all(identity == expected_identity for identity in new_identities)
+        projection_ok = projection_verified(workdir, f"kill-relaunch-{attempt}", projection_before)
         logs = {}
         for buffer in ("main", "system", "events", "crash"):
             args = ["logcat", "-d", "-b", buffer]
@@ -982,11 +1049,11 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
         ui_text = " ".join((n.get("text") or "") for n in root.iter("node")) if root is not None else ""
         classifications = classify_failure(started, focus, logs, ui_text)
         no_crash_or_anr = not any(x in classifications for x in ("crash evidence", "ANR evidence"))
-        ok = was_streaming and visible and restored and no_crash_or_anr
+        ok = stopped and prior_closed and was_streaming and visible and restored and identity_ok and projection_ok and no_crash_or_anr
         passes += int(ok)
         record(f"kill-relaunch-attempt-{attempt}", ok,
-               f"start_ok={started}; exit={proc.returncode}; start={(proc.stdout + proc.stderr).replace(chr(10), ' | ')[:300]}; pid={pid or '-'}; focus={focus[:160]}; resumed={resumed}; "
-               f"previous_streaming={was_streaming}; restored={restored}; "
+               f"old_pid={','.join(old_pids) or '-'}; stopped={stopped}; prior_session_closed={prior_closed}; start_ok={started}; exit={proc.returncode}; start={(proc.stdout + proc.stderr).replace(chr(10), ' | ')[:300]}; pid={pid or '-'}; focus={focus[:160]}; resumed={resumed}; "
+               f"previous_streaming={was_streaming}; restored={restored}; same_identity={identity_ok}; full_screen_projection={projection_ok}; "
                f"classification={classifications}; {detail}")
     return record("kill-relaunch", passes == 5, f"{passes}/5 successful; each requires fresh SESSION_START and streaming")
 
@@ -994,6 +1061,8 @@ def kill_relaunch_cycles(workdir: Path, sim_log: Path) -> bool:
 def finish(workdir: Path, success: bool | None = None) -> int:
     recorded_success = all(r["ok"] for r in results)
     success = recorded_success if success is None else bool(success and recorded_success)
+    for i, event in enumerate(projection_events, start=1):
+        (workdir / f"projection-event-{i:02d}-{event['event']}.xml").write_text(event["ui"])
     report = {
         "success": success,
         "environment": "emulator (CI)",
