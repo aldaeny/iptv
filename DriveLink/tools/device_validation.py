@@ -282,11 +282,30 @@ def handle_projection_consent() -> bool:
         ((n.get("text") or "") + " " + (n.get("content-desc") or "")).strip()
         for n in root.iter("node")
     )
-    if not any(m in blob for m in CONSENT_TITLE_MARKERS):
+    known_menu = ("systemui" in current_focus().lower()
+                  and any(x in blob for x in ("A single app", "تطبيق واحد"))
+                  and any(x in blob for x in ("Entire screen", "Your entire screen", "كل الشاشة", "شاشتك كاملة")))
+    if not any(m in blob for m in CONSENT_TITLE_MARKERS) and not known_menu:
         return False
-    for n in root.iter("node"):
-        t = (n.get("text") or "").strip()
-        if t in CONSENT_START_LABELS:
+    # On Android 14/15 the default choice can be "A single app". Tapping
+    # Start in that mode opens a separate app picker which can outlive the
+    # process. Choose the explicit full-screen option before confirming.
+    choices = ("Entire screen", "Your entire screen", "كل الشاشة", "شاشتك كاملة")
+    single = ("A single app", "تطبيق واحد")
+    nodes = list(root.iter("node"))
+    labels = {(n.get("text") or "").strip() for n in nodes}
+    # Expanded menu: choose full screen. Collapsed single-app mode: open it.
+    # Collapsed full-screen mode: confirm instead of reopening the menu.
+    if labels.intersection(choices) and labels.intersection(single):
+        wanted = choices
+    elif labels.intersection(single):
+        wanted = single
+    elif labels.intersection(CONSENT_START_LABELS):
+        wanted = CONSENT_START_LABELS
+    else:
+        wanted = choices
+    for n in nodes:
+        if (n.get("text") or "").strip() in wanted:
             b = node_bounds(n)
             if b:
                 tap_bounds(b)
@@ -362,7 +381,7 @@ def handle_permission_dialogs(max_dialogs: int = 8) -> int:
 
 
 
-def settle_system_dialogs(workdir: Path, timeout: float = 20) -> bool:
+def settle_system_dialogs(workdir: Path, timeout: float = 45) -> bool:
     """Only act on identified Android dialogs; never dismiss unknown windows."""
     deadline = time.time() + timeout
     stable_since = None
@@ -702,7 +721,11 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         # SESSION_START precedes the MediaProjection consent. Resolve that
         # identified SystemUI window before force-stop; it can outlive the app.
         if not settle_system_dialogs(workdir):
-            return record("reconnect-e2e", False, f"BLOCKED: projection/permission UI did not settle; focus={current_focus()}")
+            root = ui_dump()
+            texts = [(n.get("text") or n.get("content-desc") or "") for n in root.iter("node")] if root is not None else []
+            if root is not None:
+                (workdir / "reconnect-blocked-ui.xml").write_text(ET.tostring(root, encoding="unicode"))
+            return record("reconnect-e2e", False, f"BLOCKED: projection/permission UI did not settle; focus={current_focus()}; visible={[t for t in texts if t][:25]}")
 
         # Reconnect cycle on the SAME simulator process: tear the session down
         # and run a second full connect to prove reconnection works end-to-end.

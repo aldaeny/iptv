@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +44,24 @@ class StabilizationTests(unittest.TestCase):
         self.assertIn("crash evidence", validation.classify_failure(True, "", {"crash": "FATAL EXCEPTION\nProcess: app.drivelink.cast"}))
         self.assertIn("ANR evidence", validation.classify_failure(True, "", {"events": "am_anr: app.drivelink.cast"}))
         self.assertEqual(validation.classify_failure(True, "launcher", {}), ["no classified failure evidence"])
+
+    def test_projection_consent_selects_full_screen_before_start(self):
+        def tree(labels):
+            root = ET.Element("hierarchy")
+            for i, label in enumerate(labels):
+                ET.SubElement(root, "node", {"text": label, "bounds": f"[{i * 10},0][{i * 10 + 8},8]"})
+            return root
+        def chosen(labels):
+            with patch.object(validation, "ui_dump", return_value=tree(labels)), \
+                 patch.object(validation, "current_focus", return_value="com.android.systemui"), \
+                 patch.object(validation, "tap_bounds") as tap, \
+                 patch.object(validation.time, "sleep"):
+                self.assertTrue(validation.handle_projection_consent())
+                return tap.call_args.args[0]
+        title = "Start recording or casting with DriveLink Cast?"
+        self.assertEqual(chosen([title, "A single app", "Start"]), (10, 0, 18, 8))
+        self.assertEqual(chosen(["A single app", "Entire screen"]), (10, 0, 18, 8))
+        self.assertEqual(chosen([title, "Entire screen", "Start"]), (20, 0, 28, 8))
 
     def test_swift_llvm_cov_schema_and_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
