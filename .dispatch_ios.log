@@ -1,0 +1,6 @@
+[attempt 1] std,free = cancelled,cancelled 21:29:10
+[attempt 2] std,free = success,cancelled 21:51:55
+[attempt 3] std,free = cancelled,success 22:14:58
+[attempt 4] std,free = success,success 22:21:15
+combine=completed:success
+DISPATCH_IOS_GREEN

@@ -264,8 +264,12 @@ DriveLink source).
 | `ios-tests` (swift test9/9 + Swift coverage summary) | macOS-CI | *(capacity-retried — final result recorded in §7.3/§5)* |
 
 A second, **identical-SHA** `workflow_dispatch` run `47423402163` re-executed
-`verify` + `android` + `android-device-validation` — **all success** — and
-carried the signing path (§7.2).
+`verify` + `android` + `android-device-validation` — **all success** — carried
+the signing path (§7.2), and completed the **iOS build gates**: `ios-standard`,
+`ios-free`, `ios-combine` all **success** (§7.3). The only gate still open is
+`ios-tests` Swift coverage (§5) — macOS runner capacity, retried in
+background; every prior attempt failed at runner acquisition, never in the
+test steps (verified via annotations).
 
 ### 7.2 Release artifacts & checksums (from `android` job annotations)
 
@@ -311,9 +315,10 @@ carried the signing path (§7.2).
 | `verify` | **success** |
 | `android` (signed release chain, §7.2) | **success** |
 | `android-device-validation` | **success** |
-| `ios-standard` / `ios-free` | **cancelled — macOS runner capacity** (not a test failure; requeued) |
-| `ios-combine` | skipped (depends on standard+free) |
-| `ios-tests` (on this dispatch) | cancelled — capacity |
+| `ios-standard` (XcodeGen + build Standard variant) | **success** |
+| `ios-free` (XcodeGen + build FreeSideload variant) | **success** |
+| `ios-combine` (Standard + Free + receiver IPA assembly) | **success** |
+| `ios-tests` (on this dispatch) | failed — macOS runner capacity acquisition (retried via the push run) |
 
 ### 7.4 CI run index (Phase 3)
 

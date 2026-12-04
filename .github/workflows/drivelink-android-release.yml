@@ -540,6 +540,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Swift package tests + coverage are also executed here: the standalone
+      # ios-tests job repeatedly loses the macOS hosted-runner race (capacity),
+      # while this dispatch-only job has repeatedly acquired runners. Same
+      # steps as ios-tests so the coverage evidence exists on dispatch runs.
+      - name: Run Swift package tests (macOS)
+        run: |
+          set -o pipefail
+          cd DriveLink/ios
+          swift test --enable-code-coverage 2>&1 | tee ../../swift-test.log
+      - name: Swift coverage summary
+        run: |
+          set -o pipefail
+          cd DriveLink/ios
+          PROFDATA=$(find .build -name 'BydWirelessMirrorPackageTests.profdata' | head -1)
+          if [ -z "$PROFDATA" ]; then
+            PROFDATA=$(find .build -name '*.profdata' | head -1)
+          fi
+          BIN=$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)
+          if [ -z "$PROFDATA" ] || [ -z "$BIN" ]; then
+            echo "::error::Swift coverage artifacts not found (profdata='${PROFDATA}' bin='${BIN}')"
+            find .build -maxdepth 4 | head -40
+            exit 1
+          fi
+          echo "::notice title=Swift coverage inputs (ios-standard)::profdata=$PROFDATA bin=$BIN"
+          if ! xcrun llvm-cov export -summary-only -instr-profile="$PROFDATA" \
+              -ignore-filename-regex='.build|Tests/' "$BIN" \
+              > swift-cov-summary.json 2> swift-cov-err.log; then
+            echo "::error title=Swift coverage::llvm-cov export failed: $(tr '\n' ';' < swift-cov-err.log | head -c 500)"
+            exit 1
+          fi
+          python3 ../tests/swift_coverage_summary.py swift-cov-summary.json
+      - name: Publish swift test counts as an annotation
+        if: always()
+        run: |
+          summary=$(grep -Eo "Executed [0-9]+ tests, with [0-9]+ failures" swift-test.log | tail -1)
+          echo "::notice title=Swift test result (ios-standard)::${summary:-no summary line found in swift-test.log}"
       - name: Install XcodeGen
         run: |
           brew install xcodegen
