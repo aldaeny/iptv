@@ -44,6 +44,8 @@ T_CONNECT = ("Connect", "ربط الآن")
 T_PAIRING_TITLE = ("Verify Secure Pairing", "تأكيد الاقتران الآمن")
 T_TRUST = ("Trust Vehicle", "تأكيد وحفظ")
 T_HOME_READY = ("Connect by IP", "اتصال بـ IP")
+T_SETTINGS_NAV = ("الإعدادات", "Settings")
+T_MANUAL_SETTINGS = ("إدخال عنوان IP يدوياً", "Connect Manually by IP")
 
 ALLOW_BUTTONS = (
     "While using the app",
@@ -394,8 +396,25 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         ):
             return record("pairing-e2e", False, "simulator did not start")
 
-        # Open the manual-IP dialog from the home screen.
-        if not tap_text(T_MANUAL_IP, timeout=20):
+        # Open the manual-IP dialog. The home entry lives in the Quick
+        # Connection Guide card which may be below the fold — scroll first,
+        # then fall back to Settings → "Connect Manually by IP".
+        opened = tap_text(T_MANUAL_IP, timeout=6)
+        if not opened:
+            for _ in range(5):
+                shell("input", "swipe", "240", "640", "240", "200", "300")
+                time.sleep(1)
+                if tap_text(T_MANUAL_IP, timeout=3):
+                    opened = True
+                    break
+        if not opened and tap_text(T_SETTINGS_NAV, timeout=6):
+            for _ in range(4):
+                if tap_text(T_MANUAL_SETTINGS, timeout=3):
+                    opened = True
+                    break
+                shell("input", "swipe", "240", "640", "240", "200", "300")
+                time.sleep(1)
+        if not opened:
             root = ui_dump()
             if root is not None:
                 (workdir / "pairing-home-ui.xml").write_text(
