@@ -8,3 +8,7 @@ node_modules
 .env
 /temp/
 CLAUDE.md
+
+# local CI-retry helpers (not repo content)
+.ios_retry.log
+.ios_retry_loop.sh
