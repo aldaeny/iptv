@@ -98,7 +98,9 @@ class WifiP2pTransport(private val context: Context) {
         val mgr = manager ?: return
         val ch = channel ?: return
         if (!hasWifiP2pPermission()) {
-            onError(WifiP2pManager.ERROR_PERMISSION)
+            // The platform has no permission-specific reason code; callers only
+            // observe failure (the default onError is a no-op).
+            onError(WifiP2pManager.ERROR)
             return
         }
         mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
@@ -111,7 +113,7 @@ class WifiP2pTransport(private val context: Context) {
         val mgr = manager ?: return
         val ch = channel ?: return
         if (!hasWifiP2pPermission()) {
-            onFailure(WifiP2pManager.ERROR_PERMISSION)
+            onFailure(WifiP2pManager.ERROR) // no permission-specific code on the platform
             return
         }
         val config = WifiP2pConfig().apply {
