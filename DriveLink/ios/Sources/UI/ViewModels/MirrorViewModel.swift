@@ -264,17 +264,21 @@ public final class MirrorViewModel: ObservableObject {
 
     public func confirmTrustedVehicle() {
         guard let prompt = pendingPairing else { return }
+        if hasBroadcastExtension && !sharedStore.confirmPairingAndNotify(deviceId: prompt.device.id, fingerprint: prompt.fingerprint) {
+            connectionState = .error("Secure pairing expired or unavailable")
+            return
+        }
         trustedStore.save(
             TrustedVehicle(
                 // #30: key trust on the transport-stable key so the Bonjour<->
                 // beacon id flip for the same car cannot orphan the saved trust.
                 id: prompt.device.trustKey,
                 displayName: prompt.device.displayName,
-                fingerprint: prompt.fingerprint,
+                // The session fingerprint reveals the PIN; it is not a receiver identity.
+                fingerprint: "not retained",
                 pairedAtEpoch: Date().timeIntervalSince1970
             )
         )
-        sharedStore.confirmPairingAndNotify(deviceId: prompt.device.id, fingerprint: prompt.fingerprint)
         directSession.confirmPairingAndStartStream(fingerprint: prompt.fingerprint)
         trustedVehicles = trustedStore.loadAll()
         pendingPairing = nil
