@@ -787,10 +787,12 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
                 shell("logcat", "-d", "-t", "400") or ""
             )
             det2 += "; CRASH: " + crash_evidence()[:600]
+        resumed_streaming = streaming(workdir)
+        reconnect_focus = current_focus()
         rec2 = record(
             "reconnect-e2e",
-            ok2 and alive and streaming(workdir) and is_expected_focus(current_focus()),
-            det2 + f"; app_alive={alive}",
+            ok2 and alive and resumed_streaming and is_expected_focus(reconnect_focus),
+            det2 + f"; app_alive={alive}; streaming={resumed_streaming}; focus={reconnect_focus[:160]}",
         )
         if not rec2:
             return False
