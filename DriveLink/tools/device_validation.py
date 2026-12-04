@@ -249,6 +249,47 @@ def handle_projection_consent() -> bool:
     return False
 
 
+PROJECTION_AFFIRMATIVE_LABELS = (
+    "Start",
+    "Start recording",
+    "Share",
+    "Share now",
+    "Entire screen",
+    "Your entire screen",
+    "بدء",
+    "مشاركة",
+    "ابدأ",
+    "بدء المشاركة",
+    "كل الشاشة",
+    "شاشتك كاملة",
+)
+
+
+def handle_projection_selector(workdir: Path) -> bool:
+    """Tap a known affirmative control on Android's MediaProjection app
+    selector. Persists the selector UI to the workdir for diagnosis."""
+    focus = current_focus()
+    if "mediaprojection" not in focus.lower():
+        return False
+    root = ui_dump()
+    if root is None:
+        return False
+    (workdir / "projection-selector-ui.xml").write_text(
+        ET.tostring(root, encoding="unicode")
+    )
+    for label in PROJECTION_AFFIRMATIVE_LABELS:
+        for n in root.iter("node"):
+            t = (n.get("text") or "").strip()
+            if t == label:
+                b = node_bounds(n)
+                if b:
+                    print(f"projection selector: tapping {label!r}", flush=True)
+                    tap_bounds(b)
+                    time.sleep(1.2)
+                    return True
+    return False
+
+
 def handle_permission_dialogs(max_dialogs: int = 8) -> int:
     """Tap the allow button on any visible runtime-permission dialog, then
     dismiss a projection consent if one is up."""
@@ -491,6 +532,17 @@ def run_pin_cycle(
     simulator log must show by the end of this cycle (1 for first pairing,
     2 for the reconnect cycle on the same simulator process).
     """
+    # A trusted auto-reconnect re-requests screen capture first; walk through
+    # whatever system projection UI this emulator shows, then re-check.
+    for _ in range(10):
+        focus = current_focus()
+        if "mediaprojection" in focus.lower():
+            handle_projection_selector(workdir)
+            time.sleep(1)
+            continue
+        handle_permission_dialogs()
+        break
+
     # A trusted auto-reconnect may already have brought the PIN dialog up;
     # otherwise open the manual-IP entry ourselves.
     root = ui_dump()
@@ -599,8 +651,13 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         time.sleep(2)
         adb("shell", "am", "start", "-n", ACTIVITY)
         time.sleep(3)
-        handle_permission_dialogs()
-        wait_for(app_in_foreground, timeout=20, interval=1)
+        deadline = time.time() + 35
+        while time.time() < deadline:
+            handle_permission_dialogs()
+            handle_projection_selector(workdir)
+            if app_in_foreground() and app_pid():
+                break
+            time.sleep(1)
         if not app_in_foreground() or not app_pid():
             # Persist the full logcat for the artifact, then fail fast with
             # the crash-buffer excerpt instead of wandering the launcher.
