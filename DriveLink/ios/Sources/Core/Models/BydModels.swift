@@ -41,6 +41,18 @@ public struct BydDevice: Identifiable, Hashable, Sendable {
         self.supportsRotatingScreen = supportsRotatingScreen
         self.supportsHevc = supportsHevc
     }
+
+    /// Stable key for trust decisions (#30). The same LAN car alternates between
+    /// the Bonjour id and `beacon-host` as the two discovery sources refresh, so
+    /// LAN trust keys on the host address; AWDL/AirPlay ids are already stable.
+    public var trustKey: String {
+        switch transportType {
+        case .lanBonjour:
+            return hostAddress.isEmpty ? id : hostAddress
+        default:
+            return id
+        }
+    }
 }
 
 public enum DisplayOrientation: String, Sendable {

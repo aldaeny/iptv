@@ -76,7 +76,10 @@ public final class MirrorViewModel: ObservableObject {
         .receive(on: DispatchQueue.main)
         .sink { [weak self] inRange, devices, enabled in
             guard let self, enabled, inRange, self.connectionState == .idle else { return }
-            let preferred = devices.first { self.trustedStore.isTrusted(deviceId: $0.id) } ?? devices.first
+            // #30: stable trustKey first, raw id kept for legacy entries.
+            let preferred = devices.first {
+                self.trustedStore.isTrusted(deviceId: $0.trustKey) || self.trustedStore.isTrusted(deviceId: $0.id)
+            } ?? devices.first
             if let preferred {
                 self.prepareConnection(to: preferred)
             }
@@ -182,7 +185,7 @@ public final class MirrorViewModel: ObservableObject {
                 device: device,
                 profile: activeProfile,
                 orientation: orientation,
-                trusted: isTrusted(deviceId: device.id)
+                trusted: isTrusted(device: device)
             )
         }
     }
@@ -196,7 +199,7 @@ public final class MirrorViewModel: ObservableObject {
             device: device,
             profile: activeProfile,
             orientation: orientation,
-            trusted: isTrusted(deviceId: device.id)
+            trusted: isTrusted(device: device)
         )
     }
 
@@ -263,7 +266,9 @@ public final class MirrorViewModel: ObservableObject {
         guard let prompt = pendingPairing else { return }
         trustedStore.save(
             TrustedVehicle(
-                id: prompt.device.id,
+                // #30: key trust on the transport-stable key so the Bonjour<->
+                // beacon id flip for the same car cannot orphan the saved trust.
+                id: prompt.device.trustKey,
                 displayName: prompt.device.displayName,
                 fingerprint: prompt.fingerprint,
                 pairedAtEpoch: Date().timeIntervalSince1970
@@ -287,6 +292,12 @@ public final class MirrorViewModel: ObservableObject {
 
     public func isTrusted(deviceId: String) -> Bool {
         trustedStore.isTrusted(deviceId: deviceId) || sharedStore.isDeviceTrustedInGroup(deviceId)
+    }
+
+    /// #30: accept the stable trustKey first, then the raw discovery id so
+    /// entries saved before the fix keep resolving (and revoking) correctly.
+    public func isTrusted(device: BydDevice) -> Bool {
+        isTrusted(deviceId: device.trustKey) || isTrusted(deviceId: device.id)
     }
 
     public func toggleOrientation() {

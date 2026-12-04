@@ -384,6 +384,14 @@ class BydReceiverServer(
                     wirePayload
                 }
 
+                // #44: the approval window must close on EVERY received frame, not
+                // only when a HEARTBEAT_PING arrives — a client that trickles any
+                // other opcode must not hold the pairing slot forever.
+                if (pairingDeadlineElapsed(sessionActive, pendingSinceNs, System.nanoTime())) {
+                    android.util.Log.w("DriveLink", "Pairing approval deadline elapsed")
+                    break
+                }
+
                 if (!encryptionActive && parsed.opcode != OPCODE_HELLO_SYN && parsed.opcode != OPCODE_KEY_EXCHANGE_INIT) break
                 if (encryptionActive && parsed.opcode in setOf(OPCODE_HELLO_SYN, OPCODE_KEY_EXCHANGE_INIT)) break
                 when (parsed.opcode) {
@@ -506,12 +514,8 @@ class BydReceiverServer(
                         decoder.decodeAudioFrame(payload, parsed.timestampUs.toLong())
                     }
                     OPCODE_HEARTBEAT_PING -> {
-                        if (!sessionActive && pendingSinceNs > 0L &&
-                            System.nanoTime() - pendingSinceNs > PAIRING_CONFIRM_TIMEOUT_NS
-                        ) {
-                            android.util.Log.w("DriveLink", "Pairing approval deadline elapsed")
-                            break
-                        }
+                        // The #44 deadline was already enforced for this frame at
+                        // the top of the loop — answer only while still allowed.
                         sendControlFrame(output, OPCODE_HEARTBEAT_PONG, payload)
                     }
                     OPCODE_SESSION_STOP -> break
@@ -678,6 +682,18 @@ class BydReceiverServer(
         const val HANDSHAKE_TIMEOUT_MS = 10_000
         const val PAIRING_CONFIRM_TIMEOUT_MS = 60_000
         const val PAIRING_CONFIRM_TIMEOUT_NS = 60_000_000_000L
+
+        /**
+         * True once the approval window ([PAIRING_CONFIRM_TIMEOUT_NS] after the
+         * pairing prompt appeared) has passed without an approved session (#44).
+         * Pure so every branch of the frame loop can be unit-tested.
+         */
+        internal fun pairingDeadlineElapsed(
+            sessionActive: Boolean,
+            pendingSinceNs: Long,
+            nowNs: Long
+        ): Boolean = !sessionActive && pendingSinceNs > 0L &&
+            nowNs - pendingSinceNs > PAIRING_CONFIRM_TIMEOUT_NS
         const val MAGIC_BYTES: Short = 0x4259
         const val PROTOCOL_VERSION: Byte = 0x01
         const val HEADER_SIZE_BYTES = 16

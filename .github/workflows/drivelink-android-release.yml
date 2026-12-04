@@ -414,6 +414,17 @@ jobs:
           fi
           cp -r "$EXT_PATH2" Payload/BydWirelessMirror.app/PlugIns/
 
+          # Full-mode release gate: verify the payload's App ID literally
+          # (identity pair asserted by verify_release.py as well).
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/BydWirelessMirror.app/Info.plist)"
+          identity="DriveLink-Full-unsigned.ipa $bundle_id"
+          expected="DriveLink-Full-unsigned.ipa app.drivelink.cast.app"
+          if [ "$identity" != "$expected" ]; then
+            echo "IPA identity mismatch: $identity (expected $expected)"
+            exit 1
+          fi
+          echo "verified: $identity"
+
           zip -r BydWirelessMirror-Full.ipa Payload/
       - name: Upload Standard IPA
         uses: actions/upload-artifact@v4
@@ -469,6 +480,18 @@ jobs:
             exit 1
           fi
           cp -r "$APP_PATH" Payload/
+
+          # Full-mode release gate: verify the payload's App ID literally
+          # (identity pair asserted by verify_release.py as well).
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/BydWirelessMirror.app/Info.plist)"
+          identity="DriveLink-Free-unsigned.ipa $bundle_id"
+          expected="DriveLink-Free-unsigned.ipa app.drivelink.cast.app.free"
+          if [ "$identity" != "$expected" ]; then
+            echo "IPA identity mismatch: $identity (expected $expected)"
+            exit 1
+          fi
+          echo "verified: $identity"
+
           zip -r BydWirelessMirror-Free.ipa Payload/
       - name: Upload FreeSideload IPA
         uses: actions/upload-artifact@v4
@@ -496,7 +519,13 @@ jobs:
           path: dist/ios
       - name: Generate IOS SHA256SUMS
         run: |
+          set -euo pipefail
           cd dist/ios
+          # The build jobs upload BydWirelessMirror-*.ipa; the publish workflow
+          # and the checksum contract consume DriveLink-*.ipa (renamed here so
+          # ios-combine and publish agree on one identity).
+          mv BydWirelessMirror-Full.ipa DriveLink-Full.ipa
+          mv BydWirelessMirror-Free.ipa DriveLink-Free.ipa
           sha256sum DriveLink-Full.ipa DriveLink-Free.ipa > IOS_SHA256SUMS.txt
           cat IOS_SHA256SUMS.txt
       - name: Upload combined iOS artifact

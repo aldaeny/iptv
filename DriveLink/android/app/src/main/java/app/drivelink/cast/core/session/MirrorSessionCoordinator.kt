@@ -197,7 +197,9 @@ object MirrorSessionCoordinator {
         val prompt = _pendingPairing.value ?: return
         TrustedVehiclesStore(context).saveTrustedVehicle(
             TrustedVehicle(
-                id = prompt.device.id,
+                // #30: key trust on the transport-stable key so the NSD<->beacon
+                // id flip for the same car cannot orphan the saved trust.
+                id = prompt.device.trustKey,
                 displayName = prompt.device.displayName,
                 fingerprint = prompt.fingerprint,
                 pairedAtEpochMs = System.currentTimeMillis()
@@ -318,7 +320,10 @@ object MirrorSessionCoordinator {
     private fun handleUnexpectedDrop() {
         val device = lastConnectedDevice ?: return
         val ctx = appContext ?: return
-        if (userInitiatedDisconnect || !TrustedVehiclesStore(ctx).isTrusted(device.id)) {
+        val trustStore = TrustedVehiclesStore(ctx)
+        // #30: accept the stable key first, then the raw id for legacy entries.
+        val trusted = trustStore.isTrusted(device.trustKey) || trustStore.isTrusted(device.id)
+        if (userInitiatedDisconnect || !trusted) {
             session.move(SessionPhase.Failed, "unexpected drop")
             _connectionState.value = ConnectionState.Error("انقطع الاتصال بشاشة السيارة")
             return

@@ -16,26 +16,31 @@ data class TrustedVehicle(
  * Persists user-verified BYD vehicles inside Android Keystore-backed EncryptedSharedPreferences
  * for secure Auto-Connect without repeated pairing prompts.
  */
-class TrustedVehiclesStore(context: Context) {
+class TrustedVehiclesStore internal constructor(private val prefs: SharedPreferences) {
 
-    private val prefs: SharedPreferences = runCatching {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "byd_trusted_vehicles_enc",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }.getOrElse {
-        context.getSharedPreferences("byd_trusted_vehicles_fallback", Context.MODE_PRIVATE)
-    }
+    constructor(context: Context) : this(
+        runCatching {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                "byd_trusted_vehicles_enc",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.getOrElse {
+            context.getSharedPreferences("byd_trusted_vehicles_fallback", Context.MODE_PRIVATE)
+        }
+    )
 
     fun saveTrustedVehicle(vehicle: TrustedVehicle) {
+        // #36: the stored value is pipe-delimited and the display name comes from
+        // discovery (server-controlled) — a '|' in it must never shift the fields.
+        val safeName = vehicle.displayName.replace('|', '·')
         prefs.edit()
-            .putString(keyFor(vehicle.id), "${vehicle.displayName}|${vehicle.fingerprint}|${vehicle.pairedAtEpochMs}")
+            .putString(keyFor(vehicle.id), "$safeName|${vehicle.fingerprint}|${vehicle.pairedAtEpochMs}")
             .apply()
     }
 

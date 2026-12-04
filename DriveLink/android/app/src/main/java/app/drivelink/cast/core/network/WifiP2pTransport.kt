@@ -86,12 +86,22 @@ class WifiP2pTransport(private val context: Context) {
 
     /** Wi-Fi P2P needs NEARBY_WIFI_DEVICES on API 33+, fine location before that. */
     private fun hasWifiP2pPermission(): Boolean {
-        val required = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.NEARBY_WIFI_DEVICES
-        } else {
-            Manifest.permission.ACCESS_FINE_LOCATION
-        }
+        val required = requiredP2pPermission(Build.VERSION.SDK_INT)
         return ContextCompat.checkSelfPermission(context, required) == PackageManager.PERMISSION_GRANTED
+    }
+
+    internal companion object {
+        /**
+         * The single runtime permission Wi-Fi P2P requires on [sdkInt]:
+         * NEARBY_WIFI_DEVICES from API 33 (Tiramisu), fine location before that.
+         * Kept pure so every supported SDK range is unit-testable (#29/A.5).
+         */
+        internal fun requiredP2pPermission(sdkInt: Int): String =
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.NEARBY_WIFI_DEVICES
+            } else {
+                Manifest.permission.ACCESS_FINE_LOCATION
+            }
     }
 
     fun startDiscovery(onError: (Int) -> Unit = {}) {

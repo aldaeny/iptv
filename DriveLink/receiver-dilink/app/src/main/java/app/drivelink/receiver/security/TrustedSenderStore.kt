@@ -1,6 +1,7 @@
 package app.drivelink.receiver.security
 
 import android.content.Context
+import android.content.SharedPreferences
 
 data class TrustedSender(
     val fingerprint: String,
@@ -14,10 +15,11 @@ data class TrustedSender(
  * The app sandbox protects integrity, and an attacker able to rewrite this file already controls the
  * head unit. Removing an entry revokes automatic approval on the next connection.
  */
-class TrustedSenderStore(context: Context) {
+class TrustedSenderStore internal constructor(private val prefs: SharedPreferences) {
 
-    private val prefs = context.applicationContext
-        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    )
 
     @Synchronized
     fun trust(fingerprint: String, displayName: String, alwaysTrust: Boolean = false) {
