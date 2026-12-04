@@ -18,22 +18,10 @@ data class TrustedVehicle(
  */
 class TrustedVehiclesStore internal constructor(private val prefs: SharedPreferences) {
 
-    constructor(context: Context) : this(
-        runCatching {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "byd_trusted_vehicles_enc",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }.getOrElse {
-            context.getSharedPreferences("byd_trusted_vehicles_fallback", Context.MODE_PRIVATE)
-        }
-    )
+    // A factory instead of runCatching inside the delegation expression:
+    // there `runCatching` would resolve to Any?.runCatching and capture <this>
+    // before the instance is initialized.
+    constructor(context: Context) : this(createTrustedVehiclesPrefs(context))
 
     fun saveTrustedVehicle(vehicle: TrustedVehicle) {
         // #36: the stored value is pipe-delimited and the display name comes from
@@ -69,4 +57,20 @@ class TrustedVehiclesStore internal constructor(private val prefs: SharedPrefere
     companion object {
         private const val PREFIX = "veh_"
     }
+}
+
+/** Keystore-backed prefs with a private fallback on legacy/broken TEEs (#36/#30 storage). */
+private fun createTrustedVehiclesPrefs(context: Context): SharedPreferences = runCatching {
+    val masterKey = MasterKey.Builder(context)
+        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+        .build()
+    EncryptedSharedPreferences.create(
+        context,
+        "byd_trusted_vehicles_enc",
+        masterKey,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+}.getOrElse {
+    context.getSharedPreferences("byd_trusted_vehicles_fallback", Context.MODE_PRIVATE)
 }
