@@ -436,6 +436,25 @@ def sim_status(workdir: Path) -> dict:
         return json.loads(r.read().decode())
 
 
+def approve_simulator_pairing(status: dict) -> bool:
+    """Explicit receiver approval, only after the harness compared both PINs."""
+    import urllib.request
+    token = status.get("approvalToken")
+    if status.get("state") != "pairing" or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        return False
+    request = urllib.request.Request(
+        "http://127.0.0.1:47812/api/approve",
+        data=json.dumps({"token": token}).encode(),
+        headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:47812"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return response.status == 204
+    except (OSError, ValueError):
+        return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apk", required=True)
@@ -664,14 +683,17 @@ def run_pin_cycle(
         return False, "PIN dialog did not appear (handshake failed?)"
 
     try:
-        sim_pin = sim_status(workdir).get("pin")
+        status = sim_status(workdir)
+        sim_pin = status.get("pin")
     except Exception as exc:  # noqa: BLE001 — surfaced as failure detail
         return False, f"simulator status unavailable: {exc}"
 
     if not sim_pin or sim_pin != pin_dialog["pin"]:
-        return False, f"PIN mismatch: dialog={pin_dialog['pin']} simulator={sim_pin}"
-    print(f"[{label}] PIN verified on both sides: {sim_pin}", flush=True)
+        return False, "PIN mismatch between sender and receiver"
+    print(f"[{label}] PIN verified on both sides", flush=True)
 
+    if not approve_simulator_pairing(status):
+        return False, "receiver approval failed or stale"
     if not tap_text(T_TRUST, timeout=8):
         return False, "Trust Vehicle button not found"
 
@@ -680,7 +702,7 @@ def run_pin_cycle(
     def session_start_seen() -> bool:
         try:
             if sim_log.read_text(errors="ignore").count("SESSION_START") >= session_starts:
-                return True
+                return sim_status(workdir).get("state") == "streaming"
         except OSError:
             return False
         if session_starts == 1:
@@ -700,7 +722,7 @@ def run_pin_cycle(
             f"SESSION_START #{session_starts} not observed (state={state})"
         )
     return True, (
-        f"PIN matched ({'auto' if auto_connected else 'manual'} entry), "
+        f"PIN matched ({'auto' if auto_connected else 'manual'} entry), receiver approved, "
         f"SESSION_START #{session_starts} observed"
     )
 

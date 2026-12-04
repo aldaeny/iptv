@@ -130,6 +130,20 @@ class StabilizationTests(unittest.TestCase):
             evidence = (Path(tmp) / "kill-relaunch-2-start.txt").read_text()
             self.assertIn("exit=7\nstdout:\nfull stdout\nstderr:\nfull stderr", evidence)
 
+    def test_simulator_approval_requires_current_pairing_token(self):
+        from unittest.mock import MagicMock
+        response = MagicMock()
+        response.__enter__.return_value.status = 204
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            self.assertFalse(validation.approve_simulator_pairing({"state": "waiting", "approvalToken": "a" * 64}))
+            self.assertFalse(validation.approve_simulator_pairing({"state": "pairing", "approvalToken": "invalid"}))
+            urlopen.assert_not_called()
+            self.assertTrue(validation.approve_simulator_pairing({"state": "pairing", "approvalToken": "a" * 64}))
+            req = urlopen.call_args.args[0]
+            self.assertEqual(req.method, "POST")
+            self.assertEqual(json.loads(req.data), {"token": "a" * 64})
+            self.assertEqual(req.get_header("Origin"), "http://127.0.0.1:47812")
+
     def test_swift_llvm_cov_schema_and_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "coverage.json"

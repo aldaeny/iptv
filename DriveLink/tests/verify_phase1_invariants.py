@@ -76,13 +76,15 @@ def main() -> int:
         "if (clientJob?.isActive == true)",
         "PAIRING_CONFIRM_TIMEOUT_NS",
         "activateSession",
-        # #28 fix: auto-approve keys on the always-trust flag (not mere presence
-        # in the store); the old wiring below is rejected so it cannot return.
-        "sessionApproved = trustStore?.isAlwaysTrusted(verified.fingerprint) == true",
+        # A v1 proof has only a short binding and may never auto-approve.
+        "sessionApproved = false",
     ):
         require(receiver, token, "receiver server")
     assert "sessionApproved = pendingIdentityTrusted" not in receiver, \
-        "sessionApproved must not follow plain store membership (always-trust flag only)"
+        "sessionApproved must not follow plain store membership"
+    identity_block = receiver[receiver.index("OPCODE_DEVICE_IDENTITY ->"):receiver.index("OPCODE_CAPABILITIES_REQ ->")]
+    assert "sessionApproved = false" in identity_block and "isAlwaysTrusted" not in identity_block, \
+        "legacy identity proof must not authorize automatic approval"
     assert "handshakeCompleted" not in receiver, "receiver must use explicit approval/session flags"
     # SESSION_START must not activate unconditionally.
     start = receiver.index("OPCODE_SESSION_START ->")

@@ -419,9 +419,10 @@ class BydReceiverServer(
                         if (verified != null) {
                             verifiedIdentityFingerprint = verified.fingerprint
                             pendingIdentityTrusted = trustStore?.isTrusted(verified.fingerprint) == true
-                            // #28: auto-approve only when the stored always-trust flag is set;
-                            // a one-time approval (flag 0) must require the manual flow again.
-                            sessionApproved = trustStore?.isAlwaysTrusted(verified.fingerprint) == true
+                            // V1 proof binds only a 32-bit displayed fingerprint and the
+                            // sender does not authenticate this receiver. A stored flag
+                            // must never turn this legacy proof into automatic consent.
+                            sessionApproved = false
                             _state.value = ReceiverState.PairingVerification(
                                 phoneName = phoneName,
                                 pin = crypto.pairingPin,
@@ -429,7 +430,9 @@ class BydReceiverServer(
                                 identityFingerprint = verified.fingerprint,
                                 trusted = pendingIdentityTrusted,
                                 approved = sessionApproved,
-                                warning = if (pendingIdentityTrusted) null else {
+                                warning = if (pendingIdentityTrusted) {
+                                    "يلزم التحقق اليدوي لهذا البروتوكول حتى للأجهزة المعروفة."
+                                } else {
                                     "جهاز جديد؛ وافِق يدوياً لمرة واحدة."
                                 }
                             )
