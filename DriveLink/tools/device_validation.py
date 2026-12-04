@@ -793,12 +793,11 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
             log = adb("shell", "logcat", "-d", "-t", "2000", timeout=40).stdout
             (workdir / "reconnect-logcat-full.txt").write_text(log)
             lines = log.splitlines()
-            relevant = [i for i, line in enumerate(lines)
-                        if (" E DriveLink" in line or " W DriveLink" in line
-                            or " FATAL EXCEPTION" in line)]
+            relevant = [line for line in lines
+                        if re.search(r"[EW] DriveLink:\s*\S", line)
+                        or " FATAL EXCEPTION" in line]
             if relevant:
-                i = relevant[-1]
-                det2 += "; diagnostic=" + " | ".join(lines[i:i + 5])[:700]
+                det2 += "; diagnostics=" + " | ".join(relevant[-8:])[:1200]
             try:
                 det2 += f"; simulator_state={sim_status(workdir).get('state', 'unknown')}"
             except Exception:
