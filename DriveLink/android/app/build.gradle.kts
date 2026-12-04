@@ -97,16 +97,22 @@ android {
     }
 }
 
-// Resolve the SDK jar once with Gradle's dependency cache before Robolectric
-// starts. All existing Robolectric tests explicitly use @Config(sdk = 34).
-val robolectricSdk = configurations.create("robolectricSdk") {
+// Tests run on SDK 34 and Robolectric also loads the compile-SDK 35 jar.
+// Separate configurations prevent Gradle from resolving one version over the other.
+val robolectricSdk34 = configurations.create("robolectricSdk34") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val robolectricSdk35 = configurations.create("robolectricSdk35") {
     isCanBeConsumed = false
     isCanBeResolved = true
     isTransitive = false
 }
 
 dependencies {
-    add(robolectricSdk.name, "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add(robolectricSdk34.name, "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add(robolectricSdk35.name, "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
 
@@ -142,7 +148,7 @@ dependencies {
 // make the test runtime read the exact staged SDK offline. A missing jar fails
 // the build; tests and coverage are never skipped.
 val stageRobolectricSdk by tasks.registering(Sync::class) {
-    from(robolectricSdk)
+    from(robolectricSdk34, robolectricSdk35)
     into(layout.buildDirectory.dir("robolectric-sdk"))
 }
 tasks.withType<Test>().configureEach {
