@@ -1,7 +1,9 @@
 plugins {
     id("com.android.application")
+    jacoco
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("jacoco") // Phase 3D: coverage reports (jacocoTestReport)
 }
 
 android {
@@ -84,4 +86,37 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+
+jacoco {
+    toolVersion = "0.8.12"
+}
+
+// Restrict the report to a single variant: mixing flavor/release class files
+// introduces duplicate class names and invalidates the execution data.
+tasks.register<JacocoReport>("jacocoTestReport") {
+    group = "verification"
+    description = "Production line coverage for debug unit tests"
+    dependsOn("testDebugUnitTest")
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+    classDirectories.from(
+        fileTree("$buildDir/tmp/kotlin-classes/debug") {
+            include("**/*.class")
+            exclude("**/R.class", "**/R$*.class", "**/BuildConfig.class", "**/ComposableSingletons/**")
+        },
+        fileTree("$buildDir/intermediates/javac/debug/compileDebugJavaWithJavac/classes") {
+            include("**/*.class")
+            exclude("**/R.class", "**/R$*.class", "**/BuildConfig.class")
+        }
+    )
+    executionData.from(fileTree("$buildDir/jacoco") { include("testDebugUnitTest.exec") })
+    sourceDirectories.from(files("src/main/java", "src/main/kotlin"))
+    doFirst {
+        check(classDirectories.files.any { it.isFile && it.length() > 0 }) { "No production class files found for debug" }
+        check(executionData.files.any { it.isFile && it.length() > 0 }) { "No nonempty JaCoCo execution data for testDebugUnitTest" }
+    }
 }

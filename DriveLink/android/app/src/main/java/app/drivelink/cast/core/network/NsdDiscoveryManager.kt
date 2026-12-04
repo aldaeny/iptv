@@ -40,6 +40,10 @@ class NsdDiscoveryManager(context: Context) {
     private var beaconSocket: DatagramSocket? = null
     private val beaconLastSeenMs = ConcurrentHashMap<String, Long>()
 
+    // #46/#50: NSD callbacks, the beacon coroutine and the pruner all perform
+    // read-modify-write on _services — one lock keeps those updates atomic.
+    private val servicesLock = Any()
+
     fun startDiscovery() {
         stopDiscovery()
         startNsdDiscovery()
@@ -56,8 +60,10 @@ class NsdDiscoveryManager(context: Context) {
                     .filter { now - it.value > BEACON_TTL_MS }
                     .map { it.key }
                 if (staleKeys.isNotEmpty()) {
-                    staleKeys.forEach { beaconLastSeenMs.remove(it) }
-                    _services.value = _services.value.filterNot { it.id in staleKeys }
+                    synchronized(servicesLock) {
+                        staleKeys.forEach { beaconLastSeenMs.remove(it) }
+                        _services.value = _services.value.filterNot { it.id in staleKeys }
+                    }
                 }
             }
         }
@@ -77,7 +83,9 @@ class NsdDiscoveryManager(context: Context) {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                _services.value = _services.value.filterNot { it.displayName == serviceInfo.serviceName }
+                synchronized(servicesLock) {
+                    _services.value = _services.value.filterNot { it.displayName == serviceInfo.serviceName }
+                }
             }
         }
         activeDiscoveryListener = listener
@@ -153,13 +161,15 @@ class NsdDiscoveryManager(context: Context) {
         })
     }
 
-    private fun upsertDevice(device: BydDevice) {
-        if (device.id.startsWith("beacon-")) {
-            beaconLastSeenMs[device.id] = System.currentTimeMillis()
+    internal fun upsertDevice(device: BydDevice) {
+        synchronized(servicesLock) {
+            if (device.id.startsWith("beacon-")) {
+                beaconLastSeenMs[device.id] = System.currentTimeMillis()
+            }
+            val current = _services.value
+            if (current.any { it.hostAddress == device.hostAddress && it.displayName == device.displayName }) return
+            _services.value = current.filterNot { it.hostAddress == device.hostAddress } + device
         }
-        val current = _services.value
-        if (current.any { it.hostAddress == device.hostAddress && it.displayName == device.displayName }) return
-        _services.value = current.filterNot { it.hostAddress == device.hostAddress } + device
     }
 
     fun stopDiscovery() {

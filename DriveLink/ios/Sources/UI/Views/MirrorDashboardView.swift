@@ -484,7 +484,7 @@ public struct MirrorDashboardView: View {
                                     Text(device.displayName)
                                         .font(.subheadline.bold())
                                         .foregroundColor(BydColors.primaryText)
-                                    if viewModel.isTrusted(deviceId: device.id) {
+                                    if viewModel.isTrusted(device: device) {
                                         Image(systemName: "checkmark.shield.fill")
                                             .font(.caption)
                                             .foregroundColor(BydColors.success)

@@ -318,7 +318,7 @@ fun DevicesScreen(
             }
         } else {
             items(availableDevices, key = { it.id }) { device ->
-                val trusted = isTrusted(device.id)
+                val trusted = isTrusted(device.trustKey) || isTrusted(device.id)
                 val transportLabel = when (device.transportType) {
                     TransportType.WIFI_DIRECT -> "Wi-Fi Direct"
                     TransportType.LAN_NSD -> "LAN NSD"

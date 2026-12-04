@@ -34,6 +34,15 @@ data class PairingPrompt(
 )
 
 /**
+ * Fail-closed reconnect gate for an unexpected drop: the vehicle must be in
+ * the trust store under its stable key (#30) or its legacy discovery id.
+ * Pure so this security decision is unit-tested without booting the
+ * session coordinator singleton.
+ */
+internal fun isReconnectTrusted(trustStore: TrustedVehiclesStore, device: BydDevice): Boolean =
+    trustStore.isTrusted(device.trustKey) || trustStore.isTrusted(device.id)
+
+/**
  * Shared single source of truth for the active BYD wireless mirroring session.
  * Gates media streaming behind PIN confirmation for untrusted vehicles and stops services on disconnect.
  */
@@ -197,7 +206,9 @@ object MirrorSessionCoordinator {
         val prompt = _pendingPairing.value ?: return
         TrustedVehiclesStore(context).saveTrustedVehicle(
             TrustedVehicle(
-                id = prompt.device.id,
+                // #30: key trust on the transport-stable key so the NSD<->beacon
+                // id flip for the same car cannot orphan the saved trust.
+                id = prompt.device.trustKey,
                 displayName = prompt.device.displayName,
                 fingerprint = prompt.fingerprint,
                 pairedAtEpochMs = System.currentTimeMillis()
@@ -318,7 +329,10 @@ object MirrorSessionCoordinator {
     private fun handleUnexpectedDrop() {
         val device = lastConnectedDevice ?: return
         val ctx = appContext ?: return
-        if (userInitiatedDisconnect || !TrustedVehiclesStore(ctx).isTrusted(device.id)) {
+        val trustStore = TrustedVehiclesStore(ctx)
+        // #30: accept the stable key first, then the raw id for legacy entries.
+        val trusted = isReconnectTrusted(trustStore, device)
+        if (userInitiatedDisconnect || !trusted) {
             session.move(SessionPhase.Failed, "unexpected drop")
             _connectionState.value = ConnectionState.Error("انقطع الاتصال بشاشة السيارة")
             return

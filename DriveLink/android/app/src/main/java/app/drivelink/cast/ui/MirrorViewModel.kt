@@ -93,7 +93,10 @@ class MirrorViewModel(application: Application) : AndroidViewModel(application) 
                 discoveredDevices,
                 _autoConnectEnabled
             ) { inRange, devices, enabled ->
-                Triple(inRange, devices.firstOrNull { trustedStore.isTrusted(it.id) }, enabled)
+                // #30: stable trustKey first, raw id kept for legacy entries.
+                Triple(inRange, devices.firstOrNull {
+                    trustedStore.isTrusted(it.trustKey) || trustedStore.isTrusted(it.id)
+                }, enabled)
             }.collect { (inRange, candidate, enabled) ->
                 if (enabled && inRange && candidate != null && connectionState.value is ConnectionState.Idle) {
                     connectToDevice(candidate)
@@ -182,6 +185,11 @@ class MirrorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAutoConnect(enabled: Boolean) {
         _autoConnectEnabled.value = enabled
+    }
+
+    /** Called from MainActivity once the location/nearby permission is granted (#49). */
+    fun onWifiPermissionGranted() {
+        autoConnectMonitor.refresh()
     }
 
     fun setPreferredCodec(codec: VideoCodec) {

@@ -4,17 +4,19 @@ import (
 	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdsa"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/hmac"
 	cryptorand "crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"embed"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,21 +44,18 @@ import (
 var embeddedWeb embed.FS
 
 const (
-	controlPort       = 47810
-	mediaUDPPort      = 47811
-	webUIPort         = 47812
-	beaconUDPPort     = 47813
-	magicBytes        = uint16(0x4259)
-	protocolVersion   = byte(0x01)
-	headerSize        = 16
-	gcmNonceSize      = 12
-	gcmTagSize        = 16
-	encOverhead       = gcmNonceSize + gcmTagSize
-	maxPacketBytes    = 65536
-	kdfInfo           = "BYD-MIRROR-SESSION-KEY-V1"
-
-	// Security: Key rotation interval (1 hour)
-	keyRotationInterval = 3600 * time.Second
+	controlPort     = 47810
+	mediaUDPPort    = 47811
+	webUIPort       = 47812
+	beaconUDPPort   = 47813
+	magicBytes      = uint16(0x4259)
+	protocolVersion = byte(0x01)
+	headerSize      = 16
+	gcmNonceSize    = 12
+	gcmTagSize      = 16
+	encOverhead     = gcmNonceSize + gcmTagSize
+	maxPacketBytes  = 65536
+	kdfInfo         = "BYD-MIRROR-SESSION-KEY-V1"
 
 	opHelloSyn          byte = 0x01
 	opHelloAck          byte = 0x02
@@ -80,9 +79,9 @@ const (
 
 // DEVICE_IDENTITY (0x0A) verification constants
 const (
-	identityVersion     = 1
-	identityPrefix      = "BYD-WMP-IDENTITY-V1|"
-	p256SpkiPrefixHex   = "3059301306072a8648ce3d020106082a8648ce3d030107034200"
+	identityVersion   = 1
+	identityPrefix    = "BYD-WMP-IDENTITY-V1|"
+	p256SpkiPrefixHex = "3059301306072a8648ce3d020106082a8648ce3d030107034200"
 )
 
 var p256SpkiPrefix []byte
@@ -248,22 +247,17 @@ func (c *CryptoSession) Info() (string, string) {
 	return c.pin, c.fingerprint
 }
 
-// Rekey performs key rotation with a new ephemeral key pair while keeping the same peer.
-func (c *CryptoSession) Rekey(newSalt []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// errRekeyUnsupported documents that BYD-WMP has no rekey opcode: a mid-session
+// key rotation cannot be coordinated with the peer. Forward secrecy comes from
+// the fresh ECDH handshake of every new connection (see Handshake). The previous
+// implementation generated and discarded an ephemeral key while returning nil,
+// which falsely advertised a rotation that never happened on the wire.
+var errRekeyUnsupported = errors.New("rekey unsupported: protocol has no rekey opcode; reconnect for a fresh handshake")
 
-	curve := ecdh.P256()
-	localPriv, err := curve.GenerateKey(cryptorand.Reader)
-	if err != nil {
-		return err
-	}
-	_ = localPriv
-
-	// In a real implementation, this would require a new key exchange with the peer
-	// For forward secrecy, we'd need to exchange new ephemeral keys
-	log.Printf("Key rotation initiated (simulated - full rekey requires peer cooperation)")
-	return nil
+// Rekey reports that mid-session key rotation is intentionally not implemented.
+// It never pretends to succeed: callers must close the session and re-handshake.
+func (c *CryptoSession) Rekey(_ []byte) error {
+	return errRekeyUnsupported
 }
 
 func (c *CryptoSession) IsSessionActive() bool {
@@ -506,6 +500,9 @@ type wsClient struct {
 func (w *wsClient) sendFrame(opcode byte, data []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if err := w.conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
 	var hdr []byte
 	l := len(data)
 	switch {
@@ -530,24 +527,25 @@ func (w *wsClient) sendFrame(opcode byte, data []byte) error {
 }
 
 type UIState struct {
-	State       string   `json:"state"`
-	PhoneName   string   `json:"phoneName,omitempty"`
-	Pin         string   `json:"pin,omitempty"`
-	Fingerprint string   `json:"fingerprint,omitempty"`
-	Mime        string   `json:"mime,omitempty"`
-	Codec       string   `json:"codec,omitempty"`
-	IsLandscape bool     `json:"isLandscape"`
-	FPS         int      `json:"fps"`
-	IPs         []string `json:"ips"`
+	State         string   `json:"state"`
+	PhoneName     string   `json:"phoneName,omitempty"`
+	Pin           string   `json:"pin,omitempty"`
+	ApprovalToken string   `json:"approvalToken,omitempty"`
+	Fingerprint   string   `json:"fingerprint,omitempty"`
+	Mime          string   `json:"mime,omitempty"`
+	Codec         string   `json:"codec,omitempty"`
+	IsLandscape   bool     `json:"isLandscape"`
+	FPS           int      `json:"fps"`
+	IPs           []string `json:"ips"`
 }
 
 // AuditLogger provides security event logging for the simulator
 type AuditLogger struct {
-	file       *os.File
-	fileSize   int64
-	maxSize    int64
-	logDir     string
-	mu         sync.Mutex
+	file     *os.File
+	fileSize int64
+	maxSize  int64
+	logDir   string
+	mu       sync.Mutex
 }
 
 // AuditEvent represents a security audit event
@@ -609,18 +607,18 @@ func (a *AuditLogger) log(eventType, severity, fingerprint, peer, details string
 
 	data, _ := json.Marshal(event)
 	data = append(data, '\n')
-	
+
 	// Write to file
 	if a.file != nil {
 		a.file.Write(data)
 		a.fileSize += int64(len(data))
-		
+
 		// Rotate if needed
 		if a.fileSize > 10*1024*1024 {
 			a.rotate()
 		}
 	}
-	
+
 	// Also log to stdout
 	log.Printf("AUDIT: [%s] [%s] fp=%s peer=%s %s", eventType, severity, fingerprint, peer, details)
 }
@@ -632,7 +630,7 @@ func (a *AuditLogger) rotate() {
 	newFile, _ := os.Create(filePath)
 	a.file = newFile
 	a.fileSize = 0
-	
+
 	// Clean old files
 	files, _ := os.ReadDir("audit_logs")
 	var auditFiles []string
@@ -656,26 +654,26 @@ func (a *AuditLogger) close() {
 
 // Audit event types
 const (
-	AuditHandshakeStart       = "HANDSHAKE_START"
-	AuditHandshakeSuccess     = "HANDSHAKE_SUCCESS"
-	AuditHandshakeFailure     = "HANDSHAKE_FAILURE"
-	AuditKeyExchangeInit      = "KEY_EXCHANGE_INIT"
-	AuditKeyExchangeSuccess   = "KEY_EXCHANGE_SUCCESS"
-	AuditKeyExchangeFailure   = "KEY_EXCHANGE_FAILURE"
-	AuditKeyRotation          = "KEY_ROTATION"
-	AuditSessionStart         = "SESSION_START"
-	AuditSessionStop          = "SESSION_STOP"
+	AuditHandshakeStart        = "HANDSHAKE_START"
+	AuditHandshakeSuccess      = "HANDSHAKE_SUCCESS"
+	AuditHandshakeFailure      = "HANDSHAKE_FAILURE"
+	AuditKeyExchangeInit       = "KEY_EXCHANGE_INIT"
+	AuditKeyExchangeSuccess    = "KEY_EXCHANGE_SUCCESS"
+	AuditKeyExchangeFailure    = "KEY_EXCHANGE_FAILURE"
+	AuditKeyRotation           = "KEY_ROTATION"
+	AuditSessionStart          = "SESSION_START"
+	AuditSessionStop           = "SESSION_STOP"
 	AuditSessionStopUnexpected = "SESSION_STOP_UNEXPECTED"
-	AuditDecryptionFailure    = "DECRYPTION_FAILURE"
-	AuditReplayAttack         = "REPLAY_ATTACK_DETECTED"
-	AuditInvalidSequence      = "INVALID_SEQUENCE"
-	AuditKeyRotationSuccess   = "KEY_ROTATION_SUCCESS"
-	AuditPairingVerified      = "PAIRING_VERIFIED"
-	AuditPairingRejected      = "PAIRING_REJECTED"
-	AuditReconnectAttempt     = "RECONNECT_ATTEMPT"
-	AuditReconnectSuccess     = "RECONNECT_SUCCESS"
-	AuditReconnectFailure     = "RECONNECT_FAILURE"
-	AuditProtocolViolation    = "PROTOCOL_VIOLATION"
+	AuditDecryptionFailure     = "DECRYPTION_FAILURE"
+	AuditReplayAttack          = "REPLAY_ATTACK_DETECTED"
+	AuditInvalidSequence       = "INVALID_SEQUENCE"
+	AuditKeyRotationSuccess    = "KEY_ROTATION_SUCCESS"
+	AuditPairingVerified       = "PAIRING_VERIFIED"
+	AuditPairingRejected       = "PAIRING_REJECTED"
+	AuditReconnectAttempt      = "RECONNECT_ATTEMPT"
+	AuditReconnectSuccess      = "RECONNECT_SUCCESS"
+	AuditReconnectFailure      = "RECONNECT_FAILURE"
+	AuditProtocolViolation     = "PROTOCOL_VIOLATION"
 )
 
 type AntiReplayWindow struct {
@@ -726,22 +724,25 @@ func (a *AntiReplayWindow) Accept(seq int) bool {
 }
 
 type SimulatorServer struct {
-	crypto              CryptoSession
-	reasm               *FrameReassembler
-	udpReplay           AntiReplayWindow
-	clientsMu           sync.Mutex
-	clients             map[*wsClient]struct{}
-	stateMu             sync.RWMutex
-	uiState             UIState
-	tcpOutMu            sync.Mutex
-	tcpOut              net.Conn
-	outSeq              atomic.Int32
-	framesWin           atomic.Int32
-	droppedWin          atomic.Int32
-	lastUdpSeq          atomic.Int32
-	failedHandshake     atomic.Int32
-	trustStoreMu        sync.RWMutex
-	trustedSenders      map[string]bool // fingerprint -> trusted
+	crypto           CryptoSession
+	reasm            *FrameReassembler
+	udpReplay        AntiReplayWindow
+	clientsMu        sync.Mutex
+	clients          map[*wsClient]struct{}
+	stateMu          sync.RWMutex
+	uiState          UIState
+	tcpOutMu         sync.Mutex
+	tcpOut           net.Conn
+	approvalToken    string // guarded by tcpOutMu; never logged or persisted
+	receiverApproved bool   // guarded by tcpOutMu
+	mediaStarted     bool   // guarded by tcpOutMu
+	outSeq           atomic.Int32
+	framesWin        atomic.Int32
+	droppedWin       atomic.Int32
+	lastUdpSeq       atomic.Int32
+	failedHandshake  atomic.Int32
+	trustStoreMu     sync.RWMutex
+	trustedSenders   map[string]bool // fingerprint -> trusted
 
 	// Exponential backoff + IP cooldown for failed handshakes
 	failedHandshakesPerIP   sync.Map // map[string]*atomic.Int32
@@ -752,8 +753,6 @@ type SimulatorServer struct {
 
 	// Security: Audit logging
 	auditLog *AuditLogger
-	// Security: Key rotation
-	keyRotationTimer *time.Ticker
 }
 
 func NewSimulatorServer() *SimulatorServer {
@@ -833,6 +832,25 @@ func (s *SimulatorServer) broadcastJSON(st UIState) {
 	s.clientsMu.Unlock()
 }
 
+// A QoS tick must not restore an obsolete streaming snapshot after the TCP
+// session has ended or been replaced. Serialize the read/update with teardown.
+func (s *SimulatorServer) publishQoSIfCurrent(conn net.Conn, fps int) bool {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut != conn || !s.crypto.IsActive() {
+		return false
+	}
+	s.stateMu.RLock()
+	cur := s.uiState
+	s.stateMu.RUnlock()
+	if cur.State != "streaming" {
+		return false
+	}
+	cur.FPS = fps
+	s.broadcastJSON(cur)
+	return true
+}
+
 func (s *SimulatorServer) broadcastMedia(kind byte, tsUs uint32, payload []byte) {
 	pkt := make([]byte, 9+len(payload))
 	pkt[0] = kind
@@ -872,6 +890,10 @@ func (s *SimulatorServer) sendControl(conn net.Conn, opcode byte, plain []byte) 
 	}
 	s.tcpOutMu.Lock()
 	defer s.tcpOutMu.Unlock()
+	// A delayed QoS tick must not write using a replaced session's keys.
+	if s.tcpOut != conn {
+		return
+	}
 
 	seq := s.outSeq.Add(1)
 	ts := uint32(time.Now().UnixMicro())
@@ -896,7 +918,119 @@ func (s *SimulatorServer) sendControl(conn net.Conn, opcode byte, plain []byte) 
 			return
 		}
 	}
-	_, _ = conn.Write(append(hdr, body...))
+	// Do not let a half-open peer block session teardown while holding tcpOutMu.
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		log.Printf("Control write deadline failed: %v", err)
+		_ = conn.Close()
+		return
+	}
+	if _, err := conn.Write(append(hdr, body...)); err != nil {
+		log.Printf("Control write failed; closing session: %v", err)
+		_ = conn.Close()
+	}
+}
+
+// Reservation prevents a new client from preempting a live or pairing session.
+func (s *SimulatorServer) reserveConnection(conn net.Conn) bool {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut != nil {
+		return false
+	}
+	s.tcpOut = conn
+	s.approvalToken = ""
+	s.receiverApproved = false
+	s.mediaStarted = false
+	return true
+}
+
+func (s *SimulatorServer) releaseConnection(conn net.Conn) {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut != conn {
+		return
+	}
+	s.tcpOut = nil
+	s.approvalToken = ""
+	s.receiverApproved = false
+	s.mediaStarted = false
+	s.crypto.Reset()
+	s.broadcastJSON(UIState{State: "waiting", IsLandscape: true})
+}
+
+func (s *SimulatorServer) newApprovalToken(conn net.Conn) (string, error) {
+	var random [32]byte
+	if _, err := cryptorand.Read(random[:]); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(random[:])
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut != conn {
+		return "", errors.New("connection replaced")
+	}
+	s.approvalToken = token
+	s.receiverApproved = false
+	s.mediaStarted = false
+	return token, nil
+}
+
+func (s *SimulatorServer) approveReceiver(token string) bool {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut == nil || s.approvalToken == "" || s.receiverApproved || !s.crypto.IsActive() ||
+		subtle.ConstantTimeCompare([]byte(token), []byte(s.approvalToken)) != 1 {
+		return false
+	}
+	s.receiverApproved = true
+	s.approvalToken = "" // one use; never reused after another connection
+	return true
+}
+
+func (s *SimulatorServer) startApprovedMedia(conn net.Conn) bool {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if s.tcpOut != conn || !s.receiverApproved || !s.crypto.IsActive() {
+		return false
+	}
+	s.mediaStarted = true
+	return true
+}
+
+func (s *SimulatorServer) mediaAllowed(conn net.Conn) bool {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	return s.tcpOut != nil && (conn == nil || s.tcpOut == conn) && s.receiverApproved && s.mediaStarted && s.crypto.IsActive()
+}
+
+// The endpoint is loopback-only through main's HTTP listener. Host and Origin
+// checks deny cross-site browser requests; tokens bind approval to one connection.
+func (s *SimulatorServer) handleApproval(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !localBrowser(r) {
+		http.Error(w, "local same-origin POST required", http.StatusForbidden)
+		return
+	}
+	var request struct {
+		Token string `json:"token"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&request); err != nil || !s.approveReceiver(request.Token) {
+		http.Error(w, "invalid or stale approval", http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Recheck the same connection while publishing so teardown and replacement
+// cannot let a packet decrypted for one session appear in another.
+func (s *SimulatorServer) forwardAuthorizedMedia(conn net.Conn, opcode byte, ts uint32, payload []byte) {
+	s.tcpOutMu.Lock()
+	defer s.tcpOutMu.Unlock()
+	if conn == nil || s.tcpOut != conn || !s.receiverApproved || !s.mediaStarted || !s.crypto.IsActive() {
+		return
+	}
+	s.handleIncomingMedia(opcode, ts, payload)
 }
 
 func (s *SimulatorServer) handleIncomingMedia(opcode byte, ts uint32, payload []byte) {
@@ -914,6 +1048,46 @@ func (s *SimulatorServer) handleIncomingMedia(opcode byte, ts uint32, payload []
 	}
 }
 
+// Serialize authentication, replay bookkeeping and publication with session
+// teardown so an old datagram cannot poison a replacement session's window.
+func (s *SimulatorServer) processUDPDatagram(packet []byte) {
+	if len(packet) < headerSize {
+		return
+	}
+	hdr := packet[:headerSize]
+	opcode, seq, ts, length, ok := parseHeader(hdr)
+	if !ok || len(packet) != headerSize+length {
+		return
+	}
+	if opcode != opVideoNalu && opcode != opVideoNaluFrag && opcode != opAudioAAC {
+		return
+	}
+	s.tcpOutMu.Lock()
+	conn := s.tcpOut
+	if conn == nil || !s.receiverApproved || !s.mediaStarted || !s.crypto.IsActive() {
+		s.tcpOutMu.Unlock()
+		return
+	}
+	payload, err := s.crypto.Decrypt(packet[headerSize:], hdr)
+	if err != nil || !s.udpReplay.Accept(seq) {
+		s.tcpOutMu.Unlock()
+		return
+	}
+	prev := int(s.lastUdpSeq.Load())
+	requestKeyframe := prev != 0 && seq > prev+1
+	if requestKeyframe {
+		s.droppedWin.Add(int32(seq - prev - 1))
+	}
+	if seq > prev {
+		s.lastUdpSeq.Store(int32(seq))
+	}
+	s.handleIncomingMedia(opcode, ts, payload)
+	s.tcpOutMu.Unlock()
+	if requestKeyframe {
+		s.sendControl(conn, opKeyframeRequest, nil)
+	}
+}
+
 func (s *SimulatorServer) startUDP() {
 	pc, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", mediaUDPPort))
 	if err != nil {
@@ -928,41 +1102,28 @@ func (s *SimulatorServer) startUDP() {
 			if err != nil {
 				return
 			}
-			if n < headerSize || !s.crypto.IsActive() {
-				continue
-			}
-			hdr := buf[:headerSize]
-			opcode, seq, ts, length, ok := parseHeader(hdr)
-			if !ok || n < headerSize+length {
-				continue
-			}
-			wire := buf[headerSize : headerSize+length]
-			payload, err := s.crypto.Decrypt(wire, hdr)
-			if err != nil {
-				continue
-			}
-			if !s.udpReplay.Accept(seq) {
-				continue
-			}
-			prev := int(s.lastUdpSeq.Load())
-			if prev != 0 && seq > prev+1 {
-				s.droppedWin.Add(int32(seq - prev - 1))
-				s.tcpOutMu.Lock()
-				tc := s.tcpOut
-				s.tcpOutMu.Unlock()
-				if tc != nil && s.crypto.IsActive() {
-					s.sendControl(tc, opKeyframeRequest, nil)
-				}
-			}
-			if seq > prev {
-				s.lastUdpSeq.Store(int32(seq))
-			}
-			s.handleIncomingMedia(opcode, ts, payload)
+			s.processUDPDatagram(buf[:n])
 		}
 	}()
 }
 
+// Active senders transmit heartbeats every 1.5–2 seconds. A bounded read
+// detects half-open connections (including emulator forwarding that retains a
+// TCP socket after process death) without relying solely on TCP FIN delivery.
+const sessionReadTimeout = 10 * time.Second
+
+func readSessionHeader(conn net.Conn, header []byte, active bool, timeout time.Duration) error {
+	if active {
+		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+	}
+	_, err := io.ReadFull(conn, header)
+	return err
+}
+
 func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
+	defer func() { s.releaseConnection(conn); _ = conn.Close() }()
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
@@ -971,12 +1132,15 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 		time.Sleep(backoff)
 	}
 	s.tcpOutMu.Lock()
+	if s.tcpOut != conn {
+		s.tcpOutMu.Unlock()
+		return
+	}
 	s.crypto.Reset()
 	s.reasm.Clear()
 	s.udpReplay.Reset()
 	s.lastUdpSeq.Store(0)
 	s.outSeq.Store(0)
-	s.tcpOut = conn
 	s.tcpOutMu.Unlock()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	handshakeCompleted := false
@@ -1023,7 +1187,7 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 
 	// DEVICE_IDENTITY tracking
 	pendingIdentityTrusted := false
-	sessionApproved := false
+	approvalToken := ""
 
 	stopQos := make(chan struct{})
 	go func() {
@@ -1036,12 +1200,7 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 			case <-ticker.C:
 				fps := int(s.framesWin.Swap(0))
 				dropped := int(s.droppedWin.Swap(0))
-				s.stateMu.RLock()
-				cur := s.uiState
-				s.stateMu.RUnlock()
-				if cur.State == "streaming" && s.crypto.IsActive() {
-					cur.FPS = fps
-					s.broadcastJSON(cur)
+				if s.publishQoSIfCurrent(conn, fps) {
 					if fps == 0 {
 						s.sendControl(conn, opKeyframeRequest, nil)
 					}
@@ -1056,7 +1215,10 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 
 	hdr := make([]byte, headerSize)
 	for {
-		if _, err := io.ReadFull(conn, hdr); err != nil {
+		if err := readSessionHeader(conn, hdr, handshakeCompleted, sessionReadTimeout); err != nil {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				log.Printf("Control session timed out waiting for sender: %v", err)
+			}
 			break
 		}
 		opcode, seq, ts, length, ok := parseHeader(hdr)
@@ -1097,13 +1259,18 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 			}
 			s.sendControl(conn, opKeyExchangeResp, resp)
 			s.crypto.Activate()
+			approvalToken, err = s.newApprovalToken(conn)
+			if err != nil {
+				goto done
+			}
 			pin, fp := s.crypto.Info()
 			s.broadcastJSON(UIState{
-				State:       "pairing",
-				PhoneName:   phoneName,
-				Pin:         pin,
-				Fingerprint: fp,
-				IsLandscape: isLandscape,
+				State:         "pairing",
+				PhoneName:     phoneName,
+				Pin:           pin,
+				ApprovalToken: approvalToken,
+				Fingerprint:   fp,
+				IsLandscape:   isLandscape,
 			})
 		case opDeviceIdentity:
 			if !s.crypto.IsActive() {
@@ -1116,30 +1283,26 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 				s.trustStoreMu.RLock()
 				pendingIdentityTrusted = s.trustedSenders[verified.Fingerprint]
 				s.trustStoreMu.RUnlock()
-				sessionApproved = pendingIdentityTrusted
-				state := "pairing"
-				if pendingIdentityTrusted {
-					state = "streaming"
-				}
 				s.broadcastJSON(UIState{
-					State:       state,
-					PhoneName:   phoneName,
-					Pin:         pin,
-					Fingerprint: fp,
-					Mime:        mime,
-					IsLandscape: isLandscape,
-					FPS:         60,
+					State:         "pairing",
+					ApprovalToken: approvalToken,
+					PhoneName:     phoneName,
+					Pin:           pin,
+					Fingerprint:   fp,
+					Mime:          mime,
+					IsLandscape:   isLandscape,
+					FPS:           60,
 				})
 				log.Printf("DEVICE_IDENTITY verified: fingerprint=%s trusted=%v", verified.Fingerprint, pendingIdentityTrusted)
 			} else {
 				pendingIdentityTrusted = false
-				sessionApproved = false
 				s.broadcastJSON(UIState{
-					State:       "pairing",
-					PhoneName:   phoneName,
-					Pin:         pin,
-					Fingerprint: fp,
-					IsLandscape: isLandscape,
+					State:         "pairing",
+					ApprovalToken: approvalToken,
+					PhoneName:     phoneName,
+					Pin:           pin,
+					Fingerprint:   fp,
+					IsLandscape:   isLandscape,
 				})
 				log.Printf("DEVICE_IDENTITY verification failed")
 			}
@@ -1148,33 +1311,29 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 			s.sendControl(conn, opCapabilitiesResp, []byte("1920x1080@60|H264"))
 			_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		case opSessionStart:
+			// A sender request is never receiver consent, even for a known sender.
+			if !s.startApprovedMedia(conn) {
+				log.Printf("unapproved start rejected by receiver")
+				goto done
+			}
 			handshakeCompleted = true
 			s.failedHandshake.Store(0)
-			_ = conn.SetReadDeadline(time.Time{})
 			if len(payload) > 0 {
 				mime = string(payload)
 			}
-			pin, fp := s.crypto.Info()
-			if sessionApproved {
-				s.broadcastJSON(UIState{
-					State:       "streaming",
-					PhoneName:   phoneName,
-					Fingerprint: fp,
-					Mime:        mime,
-					IsLandscape: isLandscape,
-					FPS:         60,
-				})
-				s.sendControl(conn, opKeyframeRequest, nil)
-			} else {
-				s.broadcastJSON(UIState{
-					State:       "pairing",
-					PhoneName:   phoneName,
-					Pin:         pin,
-					Fingerprint: fp,
-					IsLandscape: isLandscape,
-				})
+			_, fp := s.crypto.Info()
+			if s.auditLog != nil {
+				s.auditLog.log(AuditSessionStart, "info", "", conn.RemoteAddr().String(), "receiver approved current connection")
 			}
+			s.broadcastJSON(UIState{
+				State: "streaming", PhoneName: phoneName, Fingerprint: fp,
+				Mime: mime, IsLandscape: isLandscape, FPS: 60,
+			})
+			s.sendControl(conn, opKeyframeRequest, nil)
 		case opOrientationChange:
+			if !s.mediaAllowed(conn) {
+				goto done
+			}
 			isLandscape = len(payload) > 0 && payload[0] == 0x01
 			_, fp := s.crypto.Info()
 			s.broadcastJSON(UIState{
@@ -1186,10 +1345,10 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 				FPS:         60,
 			})
 		case opVideoNalu, opVideoNaluFrag, opAudioAAC:
-			if !s.crypto.IsActive() {
+			if !s.mediaAllowed(conn) {
 				goto done
 			}
-			s.handleIncomingMedia(opcode, ts, payload)
+			s.forwardAuthorizedMedia(conn, opcode, ts, payload)
 		case opHeartbeatPing:
 			s.sendControl(conn, opHeartbeatPong, payload)
 		case opSessionStop:
@@ -1216,18 +1375,10 @@ done:
 		}
 	}
 	close(stopQos)
-	s.tcpOutMu.Lock()
-	if s.tcpOut == conn {
-		s.tcpOut = nil
-		s.crypto.Reset()
-		s.broadcastJSON(UIState{State: "waiting", IsLandscape: true})
-	}
-	s.tcpOutMu.Unlock()
-	_ = conn.Close()
 }
 
 func (s *SimulatorServer) startTCP() {
-	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", controlPort))
+	ln, err := controlListener()
 	if err != nil {
 		log.Fatalf("TCP listen failed on %d: %v", controlPort, err)
 	}
@@ -1237,11 +1388,9 @@ func (s *SimulatorServer) startTCP() {
 			if err != nil {
 				return
 			}
-			s.tcpOutMu.Lock()
-			prev := s.tcpOut
-			s.tcpOutMu.Unlock()
-			if prev != nil {
-				_ = prev.Close()
+			if !s.reserveConnection(c) {
+				_ = c.Close()
+				continue
 			}
 			go s.handleTCPClient(c)
 		}
@@ -1538,6 +1687,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", srv.handleWS)
+	mux.HandleFunc("/api/approve", srv.handleApproval)
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		srv.stateMu.RLock()
 		st := srv.uiState

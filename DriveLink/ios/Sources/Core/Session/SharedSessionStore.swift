@@ -1,4 +1,50 @@
 import Foundation
+import Security
+
+// The broadcast extension and app share this Keychain item via their App Group.
+// A failed entitlement or locked Keychain is an error, never a plaintext fallback.
+protocol PairingSecretStorage {
+    func read() -> Data?
+    func write(_ data: Data) -> Bool
+    func clear()
+}
+
+private struct KeychainPairingSecretStorage: PairingSecretStorage {
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "app.drivelink.cast.pairing",
+         kSecAttrAccount as String: "pending-v1",
+         kSecAttrAccessGroup as String: SharedSessionStore.appGroupId,
+         kSecAttrSynchronizable as String: false]
+    }
+    func read() -> Data? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+    func write(_ data: Data) -> Bool {
+        let q = query
+        let update: [String: Any] = [kSecValueData as String: data]
+        let result = SecItemUpdate(q as CFDictionary, update as CFDictionary)
+        if result == errSecSuccess { return true }
+        guard result == errSecItemNotFound else { return false }
+        var add = q
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+    func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+private struct PendingPairingSecret: Codable {
+    let pin: String
+    let fingerprint: String
+    let createdAt: TimeInterval
+    var confirmed: Bool
+}
 
 /// Cross-process state bridge between the main iOS app and ReplayKit BroadcastExtension
 /// backed by App Group UserDefaults and Darwin notifications.
@@ -33,9 +79,22 @@ public final class SharedSessionStore: @unchecked Sendable {
     }
 
     private let defaults: UserDefaults
+    private let pairingSecrets: PairingSecretStorage
+    private let now: () -> TimeInterval
+    private static let pairingLifetime: TimeInterval = 60
 
-    public init(defaults: UserDefaults? = UserDefaults(suiteName: SharedSessionStore.appGroupId)) {
-        self.defaults = defaults ?? .standard
+    public convenience init(defaults: UserDefaults? = UserDefaults(suiteName: SharedSessionStore.appGroupId)) {
+        self.init(defaults: defaults ?? .standard, pairingSecrets: KeychainPairingSecretStorage(), now: { Date().timeIntervalSince1970 })
+    }
+
+    init(defaults: UserDefaults, pairingSecrets: PairingSecretStorage, now: @escaping () -> TimeInterval) {
+        self.defaults = defaults
+        self.pairingSecrets = pairingSecrets
+        self.now = now
+        // Remove secrets left by versions which wrote pairing data in plaintext.
+        defaults.removeObject(forKey: Keys.pairingPin)
+        defaults.removeObject(forKey: Keys.fingerprint)
+        defaults.removeObject(forKey: "drivelink.confirmedFingerprint")
     }
 
     public func saveTargetDevice(_ device: BydDevice) {
@@ -72,30 +131,49 @@ public final class SharedSessionStore: @unchecked Sendable {
         return parsed
     }
 
-    public var confirmedFingerprint: String? { defaults.string(forKey: "drivelink.confirmedFingerprint") }
+    private func currentPairing() -> PendingPairingSecret? {
+        guard let data = pairingSecrets.read(),
+              let record = try? JSONDecoder().decode(PendingPairingSecret.self, from: data) else { return nil }
+        let age = now() - record.createdAt
+        guard age >= 0, age <= Self.pairingLifetime else {
+            pairingSecrets.clear()
+            return nil
+        }
+        return record
+    }
 
-    public func savePairingVerification(pin: String, fingerprint: String) {
-        defaults.removeObject(forKey: "drivelink.confirmedFingerprint")
-        defaults.set(pin, forKey: Keys.pairingPin)
-        defaults.set(fingerprint, forKey: Keys.fingerprint)
+    public var confirmedFingerprint: String? {
+        guard let record = currentPairing(), record.confirmed else { return nil }
+        return record.fingerprint
+    }
+
+    @discardableResult
+    public func savePairingVerification(pin: String, fingerprint: String) -> Bool {
+        pairingSecrets.clear()
+        let record = PendingPairingSecret(pin: pin, fingerprint: fingerprint, createdAt: now(), confirmed: false)
+        guard let data = try? JSONEncoder().encode(record), pairingSecrets.write(data) else { return false }
         postDarwinNotification(Self.pairingUpdatedNotification)
+        return true
     }
 
     public func loadPairingVerification() -> (pin: String, fingerprint: String)? {
-        guard let pin = defaults.string(forKey: Keys.pairingPin),
-              let fp = defaults.string(forKey: Keys.fingerprint) else {
-            return nil
-        }
-        return (pin, fp)
+        guard let record = currentPairing() else { return nil }
+        return (record.pin, record.fingerprint)
     }
 
-    public func confirmPairingAndNotify(deviceId: String, fingerprint: String) {
+    @discardableResult
+    public func confirmPairingAndNotify(deviceId: String, fingerprint: String) -> Bool {
+        guard var record = currentPairing(), record.fingerprint == fingerprint else { return false }
+        record.confirmed = true
+        guard let data = try? JSONEncoder().encode(record), pairingSecrets.write(data) else { return false }
         var ids = Set(defaults.stringArray(forKey: Keys.trustedDeviceIds) ?? [])
         ids.insert(deviceId)
         defaults.set(Array(ids), forKey: Keys.trustedDeviceIds)
-        defaults.set(fingerprint, forKey: "drivelink.confirmedFingerprint")
         postDarwinNotification(Self.pairingConfirmedNotification)
+        return true
     }
+
+    public func clearPairingVerification() { pairingSecrets.clear() }
 
     public func isDeviceTrustedInGroup(_ deviceId: String) -> Bool {
         (defaults.stringArray(forKey: Keys.trustedDeviceIds) ?? []).contains(deviceId)

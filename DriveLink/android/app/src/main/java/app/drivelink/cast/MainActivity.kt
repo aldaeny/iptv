@@ -24,7 +24,16 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* Permissions handled gracefully */ }
+    ) { results ->
+        // #49: capabilities callbacks do not re-fire on a permission change, so a
+        // granted location/nearby permission must trigger an immediate SSID
+        // re-check; denial degrades gracefully (auto-connect simply stays off).
+        val wifiSsidGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.NEARBY_WIFI_DEVICES] == true
+        if (wifiSsidGranted) {
+            viewModel.onWifiPermissionGranted()
+        }
+    }
 
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()

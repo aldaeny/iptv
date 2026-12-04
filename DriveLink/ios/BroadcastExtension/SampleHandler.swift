@@ -221,7 +221,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
         case .capabilitiesResp:
             guard protocolWrapper.isEncrypted, let sessionFingerprint else { return }
             capabilitiesReady = true
-            sharedStore.savePairingVerification(pin: protocolWrapper.pairingPin, fingerprint: sessionFingerprint)
+            guard sharedStore.savePairingVerification(pin: protocolWrapper.pairingPin, fingerprint: sessionFingerprint) else {
+                finishBroadcastWithError(NSError(domain: "app.drivelink.cast.pairing", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Secure pairing storage unavailable"]))
+                return
+            }
 
         case .keyframeRequest:
             videoEncoder?.requestKeyFrame()
@@ -284,6 +288,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         ) {
             transport.sendControl(startFrame)
             handshakeComplete = true
+            sharedStore.clearPairingVerification()
             sharedStore.setBroadcastState(active: true, error: nil)
             startHeartbeatLoop()
         }
@@ -360,6 +365,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastFinished() {
         userStopped = true
+        sharedStore.clearPairingVerification()
         pingTimer?.cancel()
         pingTimer = nil
         let center = CFNotificationCenterGetDarwinNotifyCenter()

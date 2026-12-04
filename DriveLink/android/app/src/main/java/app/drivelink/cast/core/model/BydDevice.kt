@@ -18,4 +18,16 @@ data class BydDevice(
     val signalStrengthDbm: Int = -50,
     val supportsRotatingScreen: Boolean = true,
     val supportsHevc: Boolean = true
-)
+) {
+    /**
+     * Stable key for trust decisions (#30). The same LAN car alternates between
+     * the NSD id (`serviceName@host`) and the UDP-beacon id (`beacon-host`) as
+     * the two discovery sources refresh, so LAN trust keys on the host address;
+     * P2P (peer MAC) and Miracast (route name) ids are already transport-stable.
+     */
+    val trustKey: String
+        get() = when (transportType) {
+            TransportType.LAN_NSD -> hostAddress.ifBlank { id }
+            else -> id
+        }
+}
