@@ -409,8 +409,13 @@ jobs:
             find .build -maxdepth 4 | head -40
             exit 1
           fi
-          xcrun llvm-cov export -summary-only -instr-profile="$PROFDATA" \
-            -ignore-filename-regex='.build|Tests/' "$BIN" > swift-cov-summary.json
+          echo "::notice title=Swift coverage inputs::profdata=$PROFDATA bin=$BIN"
+          if ! xcrun llvm-cov export -summary-only -instr-profile="$PROFDATA" \
+              -ignore-filename-regex='.build|Tests/' "$BIN" \
+              > swift-cov-summary.json 2> swift-cov-err.log; then
+            echo "::error title=Swift coverage::llvm-cov export failed: $(tr '\n' ';' < swift-cov-err.log | head -c 500)"
+            exit 1
+          fi
           python3 ../tests/swift_coverage_summary.py swift-cov-summary.json
       - name: Upload swift test log
         if: always()
