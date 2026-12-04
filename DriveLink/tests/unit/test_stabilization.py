@@ -51,16 +51,16 @@ class StabilizationTests(unittest.TestCase):
             for i, label in enumerate(labels):
                 ET.SubElement(root, "node", {"text": label, "bounds": f"[{i * 10},0][{i * 10 + 8},8]"})
             return root
-        def chosen(labels):
+        def chosen(labels, focus="com.android.systemui", allow_menu=False):
             with patch.object(validation, "ui_dump", return_value=tree(labels)), \
-                 patch.object(validation, "current_focus", return_value="com.android.systemui"), \
+                 patch.object(validation, "current_focus", return_value=focus), \
                  patch.object(validation, "tap_bounds") as tap, \
                  patch.object(validation.time, "sleep"):
-                self.assertTrue(validation.handle_projection_consent())
+                self.assertTrue(validation.handle_projection_consent(allow_menu=allow_menu))
                 return tap.call_args.args[0]
         title = "Start recording or casting with DriveLink Cast?"
         self.assertEqual(chosen([title, "A single app", "Start"]), (10, 0, 18, 8))
-        self.assertEqual(chosen(["A single app", "Entire screen"]), (10, 0, 18, 8))
+        self.assertEqual(chosen(["A single app", "Entire screen"], focus="PopupWindow:abc", allow_menu=True), (10, 0, 18, 8))
         self.assertEqual(chosen([title, "Entire screen", "Start"]), (20, 0, 28, 8))
 
     def test_swift_llvm_cov_schema_and_empty(self):

@@ -271,7 +271,7 @@ CONSENT_TITLE_MARKERS = (
 CONSENT_START_LABELS = ("Start", "بدء", "ابدأ")
 
 
-def handle_projection_consent() -> bool:
+def handle_projection_consent(allow_menu: bool = False) -> bool:
     """Dismiss the Android 14+ media-projection consent the app raises when it
     (re)starts casting without a fresh user gesture (e.g. trusted auto-reconnect).
     Only taps an EXACT 'Start' label while a casting-consent title is visible."""
@@ -282,7 +282,7 @@ def handle_projection_consent() -> bool:
         ((n.get("text") or "") + " " + (n.get("content-desc") or "")).strip()
         for n in root.iter("node")
     )
-    known_menu = ("systemui" in current_focus().lower()
+    known_menu = (allow_menu and "popupwindow" in current_focus().lower()
                   and any(x in blob for x in ("A single app", "تطبيق واحد"))
                   and any(x in blob for x in ("Entire screen", "Your entire screen", "كل الشاشة", "شاشتك كاملة")))
     if not any(m in blob for m in CONSENT_TITLE_MARKERS) and not known_menu:
@@ -385,6 +385,7 @@ def settle_system_dialogs(workdir: Path, timeout: float = 45) -> bool:
     """Only act on identified Android dialogs; never dismiss unknown windows."""
     deadline = time.time() + timeout
     stable_since = None
+    projection_active = False
     while time.time() < deadline:
         focus = current_focus().lower()
         if is_expected_focus(current_focus()) and app_pid():
@@ -397,8 +398,12 @@ def settle_system_dialogs(workdir: Path, timeout: float = 45) -> bool:
         if "permissioncontroller" in focus or "packageinstaller" in focus:
             handle_permission_dialogs()
         elif "systemui" in focus or "mediaprojection" in focus:
-            if not handle_projection_consent():
+            handled = handle_projection_consent()
+            projection_active = projection_active or handled
+            if not handled:
                 handle_projection_selector(workdir)
+        elif "popupwindow" in focus and projection_active:
+            handle_projection_consent(allow_menu=True)
         time.sleep(1)
     return False
 
