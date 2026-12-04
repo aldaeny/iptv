@@ -402,7 +402,12 @@ jobs:
         run: |
           set -o pipefail
           cd DriveLink/ios
-          PROFDATA=$(find .build -name '*.profdata' | head -1)
+          # Prefer the test bundle's own profdata; .build also contains a
+          # codecov/default.profdata that carries no data for this binary.
+          PROFDATA=$(find .build -name 'BydWirelessMirrorPackageTests.profdata' | head -1)
+          if [ -z "$PROFDATA" ]; then
+            PROFDATA=$(find .build -name '*.profdata' ! -path '*codecov*' | head -1)
+          fi
           # Real test binaries live at <Name>.xctest/Contents/MacOS/<Name>;
           # do not pick up sibling dSYM DWARF files that also match *xctest*.
           BIN=$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)

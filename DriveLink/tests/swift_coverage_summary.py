@@ -16,8 +16,17 @@ def main() -> int:
     if not path.is_file():
         print(f"::error title=Swift coverage::summary not found: {path}")
         return 1
-    data = json.loads(path.read_text())
-    totals = data["data"][0]["totals"]["lines"]
+    raw = path.read_text()
+    try:
+        data = json.loads(raw)
+        totals = data["data"][0]["totals"]["lines"]
+    except Exception as exc:  # noqa: BLE001 — must become a CI annotation
+        head = raw[:300].replace("\n", " ")
+        print(
+            f"::error title=Swift coverage::cannot parse {path}: "
+            f"{type(exc).__name__}: {exc}; head={head}"
+        )
+        return 1
     pct = totals["percent"]
     covered = totals["covered"]
     missed = totals["missed"]
