@@ -33,7 +33,17 @@ class ScreenCaptureEncoder(
 ) {
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
-    private var virtualDisplay: VirtualDisplay? = null
+    private val displaySlot = ProjectionDisplaySlot<VirtualDisplay, Surface>(
+        create = { width, height, density, surface ->
+            mediaProjection.createVirtualDisplay(
+                "BYD-Wireless-Display", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+            )
+        },
+        resize = { display, width, height, density -> display.resize(width, height, density) },
+        setSurface = { display, surface -> display.surface = surface },
+        release = { display -> display.release() }
+    )
     private var drainJob: Job? = null
     private var codecGuard: CodecOperationGuard? = null
     private var codecConfigNalu: ByteArray? = null
@@ -51,7 +61,7 @@ class ScreenCaptureEncoder(
     }
 
     fun start(profile: DisplayProfile, orientation: DisplayOrientation, densityDpi: Int) {
-        stop()
+        stopEncoder(keepDisplay = true)
         if (!callbackRegistered) {
             mediaProjection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
             callbackRegistered = true
@@ -117,20 +127,20 @@ class ScreenCaptureEncoder(
             onCodecFallback(selectedMime)
         }
 
-        val display = mediaProjection.createVirtualDisplay(
-            "BYD-Wireless-Display",
-            width,
-            height,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            surface,
-            null,
-            null
-        )
+        try {
+            // Android 14+ permits only one virtual display per projection.
+            // Keep the display and replace its surface on codec reconfiguration.
+            displaySlot.attach(width, height, densityDpi, surface)
+        } catch (error: Throwable) {
+            runCatching { displaySlot.release() }
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            runCatching { surface.release() }
+            throw error
+        }
 
         codec = encoder
         inputSurface = surface
-        virtualDisplay = display
         activeProfile = profile
         activeOrientation = orientation
         activeDensityDpi = densityDpi
@@ -237,11 +247,16 @@ class ScreenCaptureEncoder(
         runCatching { codecGuard?.withCodec { codec?.setParameters(params) } }
     }
 
-    fun stop() {
+    fun stop() = stopEncoder(keepDisplay = false)
+
+    private fun stopEncoder(keepDisplay: Boolean) {
         drainJob?.cancel()
         drainJob = null
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
+        if (keepDisplay) {
+            displaySlot.detach()
+        } else {
+            runCatching { displaySlot.release() }
+        }
         codecGuard?.close {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
