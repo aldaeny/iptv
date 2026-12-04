@@ -210,8 +210,41 @@ def find_allow_button(root: ET.Element) -> ET.Element | None:
     return exact or contain
 
 
+CONSENT_TITLE_MARKERS = (
+    "recording or casting",
+    "التسجيل أو مشاركة",
+    "التسجيل أو البث",
+)
+CONSENT_START_LABELS = ("Start", "بدء", "ابدأ")
+
+
+def handle_projection_consent() -> bool:
+    """Dismiss the Android 14+ media-projection consent the app raises when it
+    (re)starts casting without a fresh user gesture (e.g. trusted auto-reconnect).
+    Only taps an EXACT 'Start' label while a casting-consent title is visible."""
+    root = ui_dump()
+    if root is None:
+        return False
+    blob = " ".join(
+        ((n.get("text") or "") + " " + (n.get("content-desc") or "")).strip()
+        for n in root.iter("node")
+    )
+    if not any(m in blob for m in CONSENT_TITLE_MARKERS):
+        return False
+    for n in root.iter("node"):
+        t = (n.get("text") or "").strip()
+        if t in CONSENT_START_LABELS:
+            b = node_bounds(n)
+            if b:
+                tap_bounds(b)
+                time.sleep(1)
+                return True
+    return False
+
+
 def handle_permission_dialogs(max_dialogs: int = 8) -> int:
-    """Tap the allow button on any visible runtime-permission dialog."""
+    """Tap the allow button on any visible runtime-permission dialog, then
+    dismiss a projection consent if one is up."""
     handled = 0
     for _ in range(max_dialogs):
         root = ui_dump()
@@ -219,6 +252,9 @@ def handle_permission_dialogs(max_dialogs: int = 8) -> int:
             break
         node = find_allow_button(root)
         if node is None:
+            if handle_projection_consent():
+                handled += 1
+                continue
             break
         b = node_bounds(node)
         if b is None:
@@ -279,7 +315,7 @@ def main() -> int:
     record("boot", True, "emulator booted")
     # Keep the screen on for the whole run — an auto-off screen parks focus on
     # systemui/lockscreen and breaks the later lifecycle checks.
-    shell("svc", "power", "stayon", "usb")
+    shell("svc", "power", "stayon", "true")
 
     # ---- phase 1: install ----------------------------------------------
     proc = adb("install", "-r", "-t", args.apk, timeout=180)
@@ -442,22 +478,35 @@ def run_pin_cycle(
     simulator log must show by the end of this cycle (1 for first pairing,
     2 for the reconnect cycle on the same simulator process).
     """
-    ok, detail = open_manual_ip_dialog(workdir)
-    if not ok:
-        return False, detail
-
-    # Type the host loopback alias (emulator -> host).
+    # A trusted auto-reconnect may already have brought the PIN dialog up;
+    # otherwise open the manual-IP entry ourselves.
     root = ui_dump()
-    field = find_node(root, T_FIELD_HINT) if root is not None else None
-    field_bounds = node_bounds(field) if field is not None else None
-    if field_bounds is None:
-        return False, "IP text field not found"
-    tap_bounds(field_bounds)
-    time.sleep(0.5)
-    shell("input", "text", "10.0.2.2")
-    time.sleep(0.5)
-    if not tap_text(T_CONNECT, timeout=8):
-        return False, "Connect button not found"
+    auto_connected = (
+        root is not None
+        and find_node(root, T_PAIRING_TITLE) is not None
+        and find_pin_node(root) is not None
+    )
+    if not auto_connected:
+        # Dismiss any projection consent the relaunch raised first.
+        for _ in range(6):
+            if not handle_projection_consent():
+                break
+        ok, detail = open_manual_ip_dialog(workdir)
+        if not ok:
+            return False, detail
+
+        # Type the host loopback alias (emulator -> host).
+        root = ui_dump()
+        field = find_node(root, T_FIELD_HINT) if root is not None else None
+        field_bounds = node_bounds(field) if field is not None else None
+        if field_bounds is None:
+            return False, "IP text field not found"
+        tap_bounds(field_bounds)
+        time.sleep(0.5)
+        shell("input", "text", "10.0.2.2")
+        time.sleep(0.5)
+        if not tap_text(T_CONNECT, timeout=8):
+            return False, "Connect button not found"
 
     # Wait for the PIN dialog AND the simulator's PIN.
     pin_dialog: dict[str, str | None] = {"pin": None}
@@ -541,6 +590,13 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         wait_for(app_in_foreground, timeout=20, interval=1)
         ok2, det2 = run_pin_cycle(workdir, sim_log, "reconnect", session_starts=2)
         alive = bool(app_pid())
+        if not alive:
+            logcat = shell("logcat", "-d", "-t", "200") or ""
+            crash = [
+                ln for ln in logcat.splitlines()
+                if "FATAL" in ln or "AndroidRuntime" in ln or PKG in ln
+            ][:15]
+            det2 += "; CRASH: " + (" | ".join(crash) if crash else "no crash lines")
         rec2 = record(
             "reconnect-e2e",
             ok2 and alive,
