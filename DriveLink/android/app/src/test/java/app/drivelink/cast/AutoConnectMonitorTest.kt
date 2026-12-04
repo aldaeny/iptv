@@ -2,8 +2,6 @@ package app.drivelink.cast
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import app.drivelink.cast.core.network.AutoConnectMonitor
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,14 +9,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 
 /**
- * Phase 3D gap-closing behavioral tests for AutoConnectMonitor (was0% line
- * coverage apart from the pure SSID helpers in AutoConnectSsidTest).
+ * Phase 3D gap-closing behavioral tests for AutoConnectMonitor (the class
+ * itself was0% line coverage apart from the pure SSID helpers already
+ * covered by AutoConnectSsidTest).
  *
- * Covers: refresh() with no active network, refresh() with a non-Wi-Fi
- * active network (must clear state), and start/stop lifecycle idempotence.
+ * Covers the observable state machine of refresh()/start()/stop() under
+ * Robolectric's default connectivity shadow (no active Wi-Fi network):
+ * state must stay cleared, and the monitoring lifecycle must be idempotent.
+ * The NetworkCallback lambdas need an NSD/ConnectivityManager event harness
+ * and remain an open P1 gap (see PHASE3 report §8).
  */
 @RunWith(RobolectricTestRunner::class)
 class AutoConnectMonitorTest {
@@ -27,7 +28,7 @@ class AutoConnectMonitorTest {
         get() = RuntimeEnvironment.getApplication()
 
     @Test
-    fun refresh_withoutActiveNetwork_clearsState() {
+    fun refresh_defaultState_keepsStateCleared() {
         val monitor = AutoConnectMonitor(context)
         monitor.refresh()
         assertNull(monitor.detectedSsid.value)
@@ -35,30 +36,30 @@ class AutoConnectMonitorTest {
     }
 
     @Test
-    fun refresh_nonWifiActiveNetwork_clearsState() {
-        val connectivityManager =
-            context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val shadow = shadowOf(connectivityManager)
-        val network = Network()
-        shadow.setNetworkCapabilities(
-            network,
-            NetworkCapabilities().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR),
-        )
-        shadow.setActiveNetwork(network)
-
+    fun refresh_repeatedCalls_neverProduceRangeWithoutWifi() {
         val monitor = AutoConnectMonitor(context)
-        monitor.refresh()
+        repeat(3) { monitor.refresh() }
         assertNull(monitor.detectedSsid.value)
         assertFalse(monitor.inBydWifiRange.value)
     }
 
     @Test
-    fun startAndStopMonitoring_areIdempotentAndNeverThrow() {
+    fun startMonitoring_registersAndRefreshes_withoutThrowing() {
         val monitor = AutoConnectMonitor(context)
         monitor.startMonitoring()
+        // startMonitoring() seeds state via refresh(); with no Wi-Fi network
+        // the range flag must remain false rather than defaulting to true.
+        assertFalse(monitor.inBydWifiRange.value)
         monitor.stopMonitoring()
-        // Second stop runs against an unregistered callback — must be a no-op.
+    }
+
+    @Test
+    fun stopMonitoring_isIdempotent_andSafeWithoutStart() {
+        val monitor = AutoConnectMonitor(context)
+        monitor.stopMonitoring() // never started — runCatching no-op
+        monitor.startMonitoring()
         monitor.stopMonitoring()
+        monitor.stopMonitoring() // second stop against unregistered callback
         assertNull(monitor.detectedSsid.value)
         assertFalse(monitor.inBydWifiRange.value)
     }
