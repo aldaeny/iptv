@@ -111,12 +111,11 @@ class BydReceiverServer(
     private val receivedFramesWindow = AtomicInteger(0)
     private val droppedFrameCount = AtomicInteger(0)
 
-    // Exponential backoff + IP cooldown for failed handshakes
+    // Exponential backoff + IP cooldown for failed handshakes — pacing math
+    // lives in the companion (handshakeBackoffMs/handshakeCooldownMs) so it is
+    // unit-tested from one place.
     private val failedHandshakesPerIp = ConcurrentHashMap<String, AtomicInteger>()
     private val ipCooldownUntil = ConcurrentHashMap<String, AtomicLong>()
-    private val maxBackoffMs = 60_000L // 60 seconds max
-    private val baseBackoffMs = 1_000L // 1 second base
-    private val maxFailedBeforeCooldown = 3
 
     fun attachSurface(surface: Surface?) {
         targetSurface = surface
@@ -332,10 +331,7 @@ class BydReceiverServer(
         // Exponential backoff with jitter based on per-IP failure count
         val ipFailures = failedHandshakesPerIp.getOrDefault(remoteIp, AtomicInteger(0)).get()
         if (ipFailures >= maxFailedBeforeCooldown) {
-            val backoffMs = minOf(
-                (baseBackoffMs * (2.0.pow(ipFailures - maxFailedBeforeCooldown + 1))).toLong(),
-                maxBackoffMs
-            )
+            val backoffMs = handshakeBackoffMs(ipFailures, baseBackoffMs, maxBackoffMs)
             val jitter = (Math.random() * 0.3 * backoffMs).toLong() // ±30% jitter
             val totalDelay = backoffMs + jitter
             android.util.Log.w("DriveLink", "Connection from $remoteIp delayed ${totalDelay}ms (failures=$ipFailures)")
@@ -528,10 +524,7 @@ class BydReceiverServer(
             val remoteIp = client.inetAddress.hostAddress
             val ipFails = failedHandshakesPerIp.computeIfAbsent(remoteIp) { AtomicInteger() }.incrementAndGet()
             if (ipFails >= maxFailedBeforeCooldown) {
-                val cooldownMs = minOf(
-                    (baseBackoffMs * (2.0.pow(ipFails - maxFailedBeforeCooldown + 1))).toLong(),
-                    maxBackoffMs * 10 // up to 10 min cooldown
-                )
+                val cooldownMs = handshakeCooldownMs(ipFails, baseBackoffMs, maxBackoffMs)
                 ipCooldownUntil.put(remoteIp, AtomicLong(System.currentTimeMillis() + cooldownMs))
                 android.util.Log.w("DriveLink", "IP $remoteIp placed in cooldown for ${cooldownMs}ms (failures=$ipFails)")
             }
@@ -694,6 +687,26 @@ class BydReceiverServer(
             nowNs: Long
         ): Boolean = !sessionActive && pendingSinceNs > 0L &&
             nowNs - pendingSinceNs > PAIRING_CONFIRM_TIMEOUT_NS
+
+        internal const val maxBackoffMs = 60_000L // 60 seconds max
+        internal const val baseBackoffMs = 1_000L // 1 second base
+        internal const val maxFailedBeforeCooldown = 3
+
+        /**
+         * Delay before accepting another handshake from an IP after repeated
+         * failures (jitter is added at the call site). Pure so the pacing that
+         * protects pairing from brute force is unit-tested in one place.
+         */
+        internal fun handshakeBackoffMs(failures: Int, baseMs: Long, maxMs: Long): Long {
+            if (failures < maxFailedBeforeCooldown) return 0L
+            return minOf((baseMs * 2.0.pow(failures - maxFailedBeforeCooldown + 1)).toLong(), maxMs)
+        }
+
+        /** Cooldown after a failure streak: same curve, 10x cap (up to 10 min). */
+        internal fun handshakeCooldownMs(failures: Int, baseMs: Long, maxMs: Long): Long {
+            if (failures < maxFailedBeforeCooldown) return 0L
+            return minOf((baseMs * 2.0.pow(failures - maxFailedBeforeCooldown + 1)).toLong(), maxMs * 10)
+        }
         const val MAGIC_BYTES: Short = 0x4259
         const val PROTOCOL_VERSION: Byte = 0x01
         const val HEADER_SIZE_BYTES = 16
