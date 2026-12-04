@@ -136,7 +136,10 @@ tasks.register<JacocoReport>("jacocoTestReport") {
         html.required.set(true)
     }
     classDirectories.from(
-        fileTree("build/tmp/kotlin-classes") {
+        // One variant only: every assembled variant lives under
+        // build/tmp/kotlin-classes and duplicates FQCNs otherwise
+        // ("Can't add different class with same name").
+        fileTree("build/tmp/kotlin-classes/standardDebug") {
             include("**/*.class")
             exclude(
                 "**/R.class",

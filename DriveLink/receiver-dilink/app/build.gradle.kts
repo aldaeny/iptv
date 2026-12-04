@@ -97,7 +97,9 @@ tasks.register<JacocoReport>("jacocoTestReport") {
         html.required.set(true)
     }
     classDirectories.from(
-        fileTree("build/tmp/kotlin-classes") {
+        // debug + release classes both exist after assembleRelease and
+        // duplicate FQCNs ("Can't add different class with same name").
+        fileTree("build/tmp/kotlin-classes/debug") {
             include("**/*.class")
             exclude(
                 "**/R.class",
