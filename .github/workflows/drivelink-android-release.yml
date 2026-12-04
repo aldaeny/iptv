@@ -94,7 +94,7 @@ jobs:
           set -o pipefail
           cd DriveLink/simulator
           go vet ./...
-          go test -race -v ./... 2>&1 | tee ../../go-test.log
+          go test -race -v -cover ./... 2>&1 | tee ../../go-test.log
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o /tmp/BydScreenSimulator-Windows.exe .
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o /tmp/BydScreenSimulator-Linux .
       - name: Upload verification logs
@@ -364,7 +364,7 @@ jobs:
         run: |
           set -o pipefail
           cd DriveLink/ios
-          swift test 2>&1 | tee ../../swift-test.log
+          swift test --coverage 2>&1 | tee ../../swift-test.log
       - name: Upload swift test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -373,6 +373,11 @@ jobs:
           path: swift-test.log
           if-no-files-found: warn
           retention-days: 30
+      - name: Publish swift test counts as an annotation
+        if: always()
+        run: |
+          summary=$(grep -Eo "Executed [0-9]+ tests, with [0-9]+ failures" swift-test.log | tail -1)
+          echo "::notice title=Swift test result::${summary:-no summary line found in swift-test.log}"
 
   ios-standard:
     # Build iOS Standard variant (with extensions) - unsigned for CI

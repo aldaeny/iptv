@@ -1,8 +1,11 @@
 package app.drivelink.cast
 
 import android.content.SharedPreferences
+import app.drivelink.cast.core.model.BydDevice
+import app.drivelink.cast.core.model.TransportType
 import app.drivelink.cast.core.security.TrustedVehicle
 import app.drivelink.cast.core.security.TrustedVehiclesStore
+import app.drivelink.cast.core.session.isReconnectTrusted
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -144,5 +147,40 @@ class TrustedVehiclesStoreTest {
         assertEquals(42L, entry.pairedAtEpochMs)
         store.removeTrustedVehicle(entry.id)
         assertTrue(store.listTrusted().isEmpty())
+    }
+
+    private fun lanDevice(id: String, host: String) = BydDevice(
+        id = id,
+        displayName = "BYD-Test",
+        modelName = "BYD DiLink",
+        diLinkVersion = "5.0",
+        hostAddress = host,
+        transportType = TransportType.LAN_NSD
+    )
+
+    @Test
+    fun reconnectGateAcceptsTrustSavedUnderTheStableKey() {
+        val device = lanDevice(id = "beacon-192.168.1.5", host = "192.168.1.5")
+        store.saveTrustedVehicle(
+            TrustedVehicle(id = device.trustKey, displayName = "My Car", fingerprint = "FP", pairedAtEpochMs = 1L)
+        )
+        assertTrue(isReconnectTrusted(store, device))
+    }
+
+    @Test
+    fun reconnectGateAcceptsLegacyEntriesSavedUnderTheDiscoveryId() {
+        // Pre-#30 rows were keyed by the raw discovery id — those cars must
+        // keep auto-reconnecting after the upgrade (backward compatibility).
+        val device = lanDevice(id = "BYD-DiLink-1234@192.168.1.5", host = "192.168.1.5")
+        store.saveTrustedVehicle(
+            TrustedVehicle(id = device.id, displayName = "Old Car", fingerprint = "FP", pairedAtEpochMs = 2L)
+        )
+        assertTrue(isReconnectTrusted(store, device))
+    }
+
+    @Test
+    fun reconnectGateFailsClosedForAnUnknownVehicle() {
+        val device = lanDevice(id = "stranger@10.0.0.9", host = "10.0.0.9")
+        assertFalse(isReconnectTrusted(store, device))
     }
 }

@@ -107,9 +107,13 @@ def main() -> int:
         "both handshake paths must publish the PIN prompt unconditionally (#34)"
     # The only trust consultation is the drop gate's two-key lookup (stable
     # trustKey + legacy id, #30) — no handshake path may consult trust at all.
+    # The lookup lives in the pure isReconnectTrusted() gate (behavior-tested).
     trust_lines = [ln for ln in coordinator.splitlines() if "isTrusted(" in ln]
-    assert len(trust_lines) == 1 and "val trusted = trustStore.isTrusted(device.trustKey)" in trust_lines[0], \
+    assert len(trust_lines) == 1 and \
+        "trustStore.isTrusted(device.trustKey) || trustStore.isTrusted(device.id)" in trust_lines[0], \
         "MirrorSessionCoordinator must not consult trust anywhere except the drop gate (#34)"
+    assert "val trusted = isReconnectTrusted(trustStore, device)" in coordinator, \
+        "unexpected-drop path must route through the tested isReconnectTrusted gate (#30)"
 
     verifier = read("receiver-dilink/app/src/main/java/app/drivelink/receiver/protocol/ReceiverIdentityVerifier.kt")
     for token in ("P256_SPKI_PREFIX", "SHA256withECDSA", "BYD-WMP-IDENTITY-V1|", "canonicalSpki"):
