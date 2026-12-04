@@ -449,15 +449,25 @@ jobs:
       - name: Boot emulator
         run: |
           set -euo pipefail
-          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          AVDMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
+          EMULATOR="${ANDROID_HOME}/emulator/emulator"
+          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
+          if [ -z "$SDKMANAGER" ] || [ -z "$AVDMANAGER" ] || [ -z "$EMULATOR" ]; then
+            echo "::error::Android tools not found (sdkmanager='$SDKMANAGER' avdmanager='$AVDMANAGER' emulator='$EMULATOR')"
+            exit 1
+          fi
           image='system-images;android-35;google_apis;x86_64'
-          "$tools/sdkmanager" "$image" >/dev/null
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "emulator" "platform-tools" "$image" >/dev/null
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$tools/avdmanager" create avd -n drivelink-phase3 -k "$image" -f
-          "$ANDROID_HOME/emulator/emulator" -list-avds
-          nohup "$ANDROID_HOME/emulator/emulator" -avd drivelink-phase3 -port 5554 -skin 480x800 \
+          echo no | "$AVDMANAGER" create avd -n drivelink-phase3 -k "$image" -f
+          "$EMULATOR" -list-avds
+          nohup "$EMULATOR" -avd drivelink-phase3 -port 5554 -skin 480x800 \
             -no-boot-anim -no-window -no-audio -no-snapshot -gpu swiftshader_indirect \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo "emulator started pid $!"
