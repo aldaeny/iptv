@@ -1,7 +1,7 @@
 # Phase 3 — Device Validation & Release Certification Report
 
 **Project:** DriveLink (BYD wireless mirroring) · **Branch:** `arena/f718259c-iptv`
-**Base (Phase 2 final):** `02af413` · **Phase 3 tested commit:** `565f484`
+**Base (Phase 2 final):** `02af413` · **Phase 3 tested commit:** `08082c6` (certification runs §7)
 **Report status:** FINAL (run IDs completed in §7; see revision note at the end)
 **Date:** 2026-12-04 (UTC)
 
@@ -59,9 +59,10 @@ against the actual Compose sources (`HomeScreen`, `BydComponents`,
 
 ### 2.3 Phases and results — ALL PASS
 
-Latest green device job: run **`47420517627`** (commit `565f484`), job
-`android-device-validation` — **success** (earlier green: `47393110726` @
-`579e09c`, `47412071481` @ `424fb8e`).
+Latest green device jobs: run **`47421923642`** (push) and **`47423402163`**
+(dispatch), both commit **`08082c6`** — job `android-device-validation`
+**success** (earlier green: `47393110726` @ `579e09c`, `47412071481` @
+`424fb8e`).
 
 | # | Phase | Result | Evidence (annotation detail) |
 |---|---|---|---|
@@ -253,14 +254,18 @@ Every command below was executed in this session; exit codes are actual:
 `582b312` is `.gitignore` maintenance — `git diff 565f484..HEAD` touches no
 DriveLink source).
 
-###7.1 Push-run gates (commit `565f484`, run `47420517627`)
+###7.1 Push-run gates (commit `08082c6`, run `47421923642`)
 
 | Job | Class | Result |
 |---|---|---|
 | `verify` (go vet + go test -race -cover + Go coverage annotation) | CI | **success** |
-| `android` (assemble release+debug both flavors + receiver, unit tests, lint, APK metadata/SHA-256 verification, **JaCoCo coverage**) | CI | **success** |
+| `android` (assemble release+debug both flavors + receiver, unit tests, lint, APK metadata/SHA-256 verification, **JaCoCo coverage**, `AutoConnectMonitorTest`) | CI | **success** |
 | `android-device-validation` (10-phase emulator E2E, §2) | CI-emulator | **success** |
-| `ios-tests` (swift test9/9 + Swift coverage summary) | macOS-CI | *(completed by retry loop — result recorded below)* |
+| `ios-tests` (swift test9/9 + Swift coverage summary) | macOS-CI | *(capacity-retried — final result recorded in §7.3/§5)* |
+
+A second, **identical-SHA** `workflow_dispatch` run `47423402163` re-executed
+`verify` + `android` + `android-device-validation` — **all success** — and
+carried the signing path (§7.2).
 
 ### 7.2 Release artifacts & checksums (from `android` job annotations)
 
@@ -272,19 +277,43 @@ DriveLink source).
 
 - Package identities verified in CI: `app.drivelink.cast`,
   `app.drivelink.cast.touch`, `app.drivelink.receiver`.
-- **Signing:** push runs are intentionally unsigned (*"Incomplete signing
-  inputs… not publishable"* warning observed); signing inputs exist only for
-  `workflow_dispatch` with repository secrets. A dispatch run on `565f484`
-  exercises the ios-standard/free/combine + signing-eligibility path (§7.4).
+- **Signing — EXECUTED with real credentials** (dispatch `47423402163` @
+  `08082c6`): all five signing inputs present (`DRIVELINK_KEYSTORE_BASE64`,
+  `DRIVELINK_KEYSTORE_PASSWORD`, `DRIVELINK_KEY_ALIAS`, `DRIVELINK_KEY_PASSWORD`,
+  `DRIVELINK_SIGNER_SHA256`); the `Configure release keystore` step verified
+  the keystore certificate SHA-256 **equals the trusted signer pin** (mismatch
+  aborts with `Configured key is not the approved release identity`),
+  `mode=release`, and the release chain (`Verify packages, versions, signing
+  and SHA-256` → artifact assert → upload) passed. **Signed artifacts:**
+
+  | Signed APK | SHA-256 |
+  |---|---|
+  | `app-standard-release.apk` | `1b94cc43e5125495…` |
+  | `app-fullTouch-release.apk` | `dc8efad31a6a8fd1…` |
+  | `app-release.apk` (receiver) | `9cf144b606212cfe…` |
+
+  uploaded as `drivelink-release-08082c6…` (34.6 MB, includes
+  `SIGNING_REPORT` + `SHA256SUMS`). Checksums were verified **inside** the CI
+  job; re-downloading the artifact for an out-of-CI re-hash is blocked by this
+  sandbox's network policy (blob storage hosts) — recorded as a limitation,
+  not as a pass. Push runs remain intentionally unsigned (secrets are not
+  exposed to push events — by design).
 - **AAB:** not built — Phase 2 decision stands (sideload distribution; AAB
   required only if a Play channel is adopted). Re-confirmed as a decision,
   not an oversight.
 - **Uncommitted changes:** `git status` clean after every push; no `--force`
   used anywhere in this phase.
 
-### 7.3 Dispatch jobs (same commit)
+### 7.3 Dispatch jobs (same commit `08082c6`, run `47423402163`)
 
-*(recorded below after the dispatch run on `565f484`)*
+| Job | Result |
+|---|---|
+| `verify` | **success** |
+| `android` (signed release chain, §7.2) | **success** |
+| `android-device-validation` | **success** |
+| `ios-standard` / `ios-free` | **cancelled — macOS runner capacity** (not a test failure; requeued) |
+| `ios-combine` | skipped (depends on standard+free) |
+| `ios-tests` (on this dispatch) | cancelled — capacity |
 
 ### 7.4 CI run index (Phase 3)
 
@@ -292,8 +321,8 @@ Key runs (full list in commit history): `47348878809` (first Phase 3 run,
 device job introduced), `47357865654` (emulator boot green first time),
 `47368527848` (pairing E2E first PASS), `47379044868` (reconnect + network
 drop first PASS), `47387918622` / `47393110726` (first JaCoCo + full coverage
-annotations; device green), `47412071481` (three green gates), **`47420517627`
-(certification run @ `565f484`)**, plus the dispatch run of §7.3.
+annotations; device green), `47412071481` (three green gates), **`47421923642`
+(certification run @ `08082c6`)** and dispatch **`47423402163`** (same SHA).
 
 ---
 
@@ -303,7 +332,7 @@ annotations; device green), `47412071481` (three green gates), **`47420517627`
 |---|---|---|---|
 | **P0-1** | **No physical device validation** (Android): pairing/reconnect/battery/thermal/real Wi-Fi roaming with an actual handset + actual car head unit | Physical device | Execute `device_validation.py` (or manual script) on ≥1 real phone + ≥1 real BYD head unit; attach results |
 | **P0-2** | **No iOS on-device run** (lifecycle, ReplayKit capture, background reconnect) | Physical device | Xcode-signed install on a real iPhone; execute the list in §3 |
-| **P1-1** | Release **signing not exercised with real credentials** in this session (dispatch path only structurally verified) | Secrets/CI | Run dispatch with configured signer secrets; verify signer fingerprint gate + signed APK checksums |
+| **P1-1** | ~~Release signing not exercised~~ → **CLOSED for CI**: dispatch `47423402163` verified signer fingerprint against the trusted pin and produced signed APKs + SHA256SUMS (§7.2). Remaining: out-of-CI artifact re-download/re-hash (sandbox network limitation) and an actual install of the signed APK on a physical device | Secrets/CI + device | Download `drivelink-release-08082c6…`, re-hash, install on device |
 | **P1-2** | Kotlin coverage low (14.2 %) with `core/network` framework classes at **0 %** | Tests | NSD/ConnectivityManager Robolectric harness + behavioral tests for `NsdDiscoveryManager`, `MiracastDisplayAdapter`, callback lambdas |
 | **P1-3** | Simulator audit events:12 of13 still unwired (§4.4 S2) | Test-tool hardening | Emit handshake/key-exchange/replay/decryption audit events at their sites + assert in Go tests |
 | **P2-1** | npm moderate ×6 with no upstream fix (non-runtime, §4.1) | Supply chain | Re-check upstream each release; keep rejected downgrade rejected |
@@ -324,6 +353,7 @@ DriveLink/simulator/main.go                       (+22: approval + identity memo
 DriveLink/tests/coverage_summary.py               (+106: JaCoCo summary + gap annotations)
 DriveLink/tests/swift_coverage_summary.py         (+40: llvm-cov JSON → annotation)
 DriveLink/tools/device_validation.py              (+816: emulator E2E harness)
+DriveLink/PHASE3_RELEASE_CERTIFICATION_REPORT.md   (this file)
 ```
 
 Phase 3 commits: `7d48f28` … `582b312` (30 commits; full list via
