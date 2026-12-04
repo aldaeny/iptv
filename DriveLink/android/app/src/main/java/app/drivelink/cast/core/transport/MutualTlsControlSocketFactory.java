@@ -1,5 +1,6 @@
 package app.drivelink.cast.core.transport;
 
+import androidx.annotation.RequiresApi;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -98,6 +99,7 @@ public final class MutualTlsControlSocketFactory {
         return System.currentTimeMillis() < trustExpiresAtMillis;
     }
 
+    @RequiresApi(29)
     public Socket connect(String host, int port, int timeoutMillis) throws IOException {
         if (!isTrustValid()) throw new IOException("receiver trust expired");
         Socket raw = new Socket();
