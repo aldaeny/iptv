@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestHandshakeRawX963AndSpki(t *testing.T) {
@@ -228,5 +229,21 @@ func TestStaleConnectionCannotSendControl(t *testing.T) {
 	s.sendControl(old, opHeartbeatPong, nil)
 	if seq := s.outSeq.Load(); seq != 0 {
 		t.Fatalf("stale connection advanced current sequence: %d", seq)
+	}
+}
+
+func TestSessionHeaderTimeoutAndDeadlineRefresh(t *testing.T) {
+	server, peer := net.Pipe()
+	defer server.Close()
+	defer peer.Close()
+	// Receiving one frame must permit a fresh inactivity window for the next.
+	go func() { _, _ = peer.Write([]byte{42}) }()
+	hdr := make([]byte, 1)
+	if err := readSessionHeader(server, hdr, true, 250*time.Millisecond); err != nil || hdr[0] != 42 {
+		t.Fatalf("active header failed: byte=%d err=%v", hdr[0], err)
+	}
+	err := readSessionHeader(server, hdr, true, 25*time.Millisecond)
+	if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+		t.Fatalf("silent peer should time out, got %v", err)
 	}
 }

@@ -984,6 +984,21 @@ func (s *SimulatorServer) startUDP() {
 	}()
 }
 
+// Active senders transmit heartbeats every 1.5–2 seconds. A bounded read
+// detects half-open connections (including emulator forwarding that retains a
+// TCP socket after process death) without relying solely on TCP FIN delivery.
+const sessionReadTimeout = 10 * time.Second
+
+func readSessionHeader(conn net.Conn, header []byte, active bool, timeout time.Duration) error {
+	if active {
+		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+	}
+	_, err := io.ReadFull(conn, header)
+	return err
+}
+
 func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
@@ -1074,7 +1089,10 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 
 	hdr := make([]byte, headerSize)
 	for {
-		if _, err := io.ReadFull(conn, hdr); err != nil {
+		if err := readSessionHeader(conn, hdr, handshakeCompleted, sessionReadTimeout); err != nil {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				log.Printf("Control session timed out waiting for sender: %v", err)
+			}
 			break
 		}
 		opcode, seq, ts, length, ok := parseHeader(hdr)
@@ -1169,7 +1187,6 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 		case opSessionStart:
 			handshakeCompleted = true
 			s.failedHandshake.Store(0)
-			_ = conn.SetReadDeadline(time.Time{})
 			if len(payload) > 0 {
 				mime = string(payload)
 			}
