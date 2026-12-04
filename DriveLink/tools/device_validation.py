@@ -277,6 +277,9 @@ def main() -> int:
         record("boot", False, "sys.boot_completed never became 1")
         return finish(workdir)
     record("boot", True, "emulator booted")
+    # Keep the screen on for the whole run — an auto-off screen parks focus on
+    # systemui/lockscreen and breaks the later lifecycle checks.
+    shell("svc", "power", "stayon", "usb")
 
     # ---- phase 1: install ----------------------------------------------
     proc = adb("install", "-r", "-t", args.apk, timeout=180)
@@ -383,6 +386,133 @@ def main() -> int:
     return finish(workdir, success=all_ok)
 
 
+def open_manual_ip_dialog(workdir: Path) -> tuple[bool, str]:
+    """Open BydManualIpDialog from home (scroll to reveal) or Settings.
+
+    Returns (ok, detail). On failure the visible UI texts are persisted to
+    the workdir artifact for post-mortem.
+    """
+    opened = tap_text(T_MANUAL_IP, timeout=6)
+    if not opened:
+        for _ in range(5):
+            shell("input", "swipe", "240", "640", "240", "200", "300")
+            time.sleep(1)
+            if tap_text(T_MANUAL_IP, timeout=3):
+                opened = True
+                break
+    if not opened and tap_text(T_SETTINGS_NAV, timeout=6):
+        for _ in range(4):
+            if tap_text(T_MANUAL_SETTINGS, timeout=3):
+                opened = True
+                break
+            shell("input", "swipe", "240", "640", "240", "200", "300")
+            time.sleep(1)
+    if not opened:
+        root = ui_dump()
+        if root is not None:
+            (workdir / "pairing-home-ui.xml").write_text(
+                ET.tostring(root, encoding="unicode")
+            )
+        texts: list[str] = []
+        if root is not None:
+            for n in root.iter("node"):
+                t = (n.get("text") or "").strip() or (n.get("content-desc") or "").strip()
+                if t:
+                    texts.append(t)
+        return False, (
+            "manual-IP entry not found"
+            + ("" if root is not None else "; uiautomator dump FAILED")
+            + f"; visible={texts[:30]}"
+        )
+    if not wait_for(
+        lambda: (ui_dump() is not None and find_node(ui_dump(), T_IP_DIALOG) is not None),
+        timeout=10,
+        interval=1,
+    ):
+        return False, "manual-IP dialog did not appear"
+    return True, "dialog open"
+
+
+def run_pin_cycle(
+    workdir: Path, sim_log: Path, label: str, session_starts: int
+) -> tuple[bool, str]:
+    """One full connect cycle: manual IP → PIN match → Trust → SESSION_START.
+
+    `session_starts` is the cumulative count of SESSION_START audit lines the
+    simulator log must show by the end of this cycle (1 for first pairing,
+    2 for the reconnect cycle on the same simulator process).
+    """
+    ok, detail = open_manual_ip_dialog(workdir)
+    if not ok:
+        return False, detail
+
+    # Type the host loopback alias (emulator -> host).
+    root = ui_dump()
+    field = find_node(root, T_FIELD_HINT) if root is not None else None
+    field_bounds = node_bounds(field) if field is not None else None
+    if field_bounds is None:
+        return False, "IP text field not found"
+    tap_bounds(field_bounds)
+    time.sleep(0.5)
+    shell("input", "text", "10.0.2.2")
+    time.sleep(0.5)
+    if not tap_text(T_CONNECT, timeout=8):
+        return False, "Connect button not found"
+
+    # Wait for the PIN dialog AND the simulator's PIN.
+    pin_dialog: dict[str, str | None] = {"pin": None}
+
+    def dialog_up() -> bool:
+        r = ui_dump()
+        if r is None:
+            return False
+        if find_node(r, T_PAIRING_TITLE) is None:
+            return False
+        pin_dialog["pin"] = find_pin_node(r)
+        return pin_dialog["pin"] is not None
+
+    if not wait_for(dialog_up, timeout=30, interval=1):
+        return False, "PIN dialog did not appear (handshake failed?)"
+
+    try:
+        sim_pin = sim_status(workdir).get("pin")
+    except Exception as exc:  # noqa: BLE001 — surfaced as failure detail
+        return False, f"simulator status unavailable: {exc}"
+
+    if not sim_pin or sim_pin != pin_dialog["pin"]:
+        return False, f"PIN mismatch: dialog={pin_dialog['pin']} simulator={sim_pin}"
+    print(f"[{label}] PIN verified on both sides: {sim_pin}", flush=True)
+
+    if not tap_text(T_TRUST, timeout=8):
+        return False, "Trust Vehicle button not found"
+
+    # Simulator must record SESSION_START (audit) — and, for the first cycle,
+    # reach the streaming state — after the phone's approval.
+    def session_start_seen() -> bool:
+        try:
+            if sim_log.read_text(errors="ignore").count("SESSION_START") >= session_starts:
+                return True
+        except OSError:
+            return False
+        if session_starts == 1:
+            try:
+                return sim_status(workdir).get("state") == "streaming"
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
+    if not wait_for(session_start_seen, timeout=30, interval=1):
+        state = "unknown"
+        try:
+            state = sim_status(workdir).get("state", "unknown")
+        except Exception:  # noqa: BLE001
+            pass
+        return False, (
+            f"SESSION_START #{session_starts} not observed (state={state})"
+        )
+    return True, f"PIN matched, SESSION_START #{session_starts} observed"
+
+
 def pairing_e2e(simulator: str, workdir: Path) -> bool:
     sim_log = workdir / "simulator.log"
     sim_proc = subprocess.Popen(
@@ -396,124 +526,27 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         ):
             return record("pairing-e2e", False, "simulator did not start")
 
-        # Open the manual-IP dialog. The home entry lives in the Quick
-        # Connection Guide card which may be below the fold — scroll first,
-        # then fall back to Settings → "Connect Manually by IP".
-        opened = tap_text(T_MANUAL_IP, timeout=6)
-        if not opened:
-            for _ in range(5):
-                shell("input", "swipe", "240", "640", "240", "200", "300")
-                time.sleep(1)
-                if tap_text(T_MANUAL_IP, timeout=3):
-                    opened = True
-                    break
-        if not opened and tap_text(T_SETTINGS_NAV, timeout=6):
-            for _ in range(4):
-                if tap_text(T_MANUAL_SETTINGS, timeout=3):
-                    opened = True
-                    break
-                shell("input", "swipe", "240", "640", "240", "200", "300")
-                time.sleep(1)
-        if not opened:
-            root = ui_dump()
-            if root is not None:
-                (workdir / "pairing-home-ui.xml").write_text(
-                    ET.tostring(root, encoding="unicode")
-                )
-            texts: list[str] = []
-            if root is not None:
-                for n in root.iter("node"):
-                    t = (n.get("text") or "").strip() or (
-                        n.get("content-desc") or ""
-                    ).strip()
-                    if t:
-                        texts.append(t)
-            return record(
-                "pairing-e2e",
-                False,
-                "manual-IP entry not found on home screen"
-                + ("" if root is not None else "; uiautomator dump FAILED")
-                + f"; visible={texts[:30]}",
-            )
-        if not wait_for(
-            lambda: (ui_dump() is not None and find_node(ui_dump(), T_IP_DIALOG) is not None),
-            timeout=10,
-            interval=1,
-        ):
-            return record("pairing-e2e", False, "manual-IP dialog did not appear")
+        ok1, det1 = run_pin_cycle(workdir, sim_log, "pairing", session_starts=1)
+        rec1 = record("pairing-e2e", ok1, det1)
+        if not ok1:
+            return rec1
 
-        # Type the host loopback alias (emulator -> host).
-        root = ui_dump()
-        field = find_node(root, T_FIELD_HINT) if root is not None else None
-        field_bounds = node_bounds(field) if field is not None else None
-        if field_bounds is None:
-            return record("pairing-e2e", False, "IP text field not found")
-        tap_bounds(field_bounds)
-        time.sleep(0.5)
-        shell("input", "text", "10.0.2.2")
-        time.sleep(0.5)
-        if not tap_text(T_CONNECT, timeout=8):
-            return record("pairing-e2e", False, "Connect button not found")
-
-        # Wait for the PIN dialog AND the simulator's PIN.
-        pin_dialog = {"pin": None}
-
-        def dialog_up() -> bool:
-            r = ui_dump()
-            if r is None:
-                return False
-            if find_node(r, T_PAIRING_TITLE) is None:
-                return False
-            pin_dialog["pin"] = find_pin_node(r)
-            return pin_dialog["pin"] is not None
-
-        if not wait_for(dialog_up, timeout=30, interval=1):
-            return record(
-                "pairing-e2e", False, "PIN dialog did not appear (handshake failed?)"
-            )
-
-        sim_pin = None
-        try:
-            sim_pin = sim_status(workdir).get("pin")
-        except Exception as exc:  # noqa: BLE001 — surfaced as failure detail
-            return record("pairing-e2e", False, f"simulator status unavailable: {exc}")
-
-        if not sim_pin or sim_pin != pin_dialog["pin"]:
-            return record(
-                "pairing-e2e",
-                False,
-                f"PIN mismatch: dialog={pin_dialog['pin']} simulator={sim_pin}",
-            )
-        print(f"PIN verified on both sides: {sim_pin}")
-
-        if not tap_text(T_TRUST, timeout=8):
-            return record("pairing-e2e", False, "Trust Vehicle button not found")
-
-        # Simulator must reach streaming (SESSION_START) after approval.
-        def streaming() -> bool:
-            try:
-                if sim_status(workdir).get("state") == "streaming":
-                    return True
-            except Exception:  # noqa: BLE001
-                pass
-            return "SESSION_START" in sim_log.read_text(errors="ignore")
-
-        if not wait_for(streaming, timeout=25, interval=1):
-            state = "unknown"
-            try:
-                state = sim_status(workdir).get("state", "unknown")
-            except Exception:  # noqa: BLE001
-                pass
-            return record(
-                "pairing-e2e", False, f"simulator never reached streaming (state={state})"
-            )
-
+        # Reconnect cycle on the SAME simulator process: tear the session down
+        # and run a second full connect to prove reconnection works end-to-end.
+        shell("am", "force-stop", PKG)
+        time.sleep(2)
+        adb("shell", "am", "start", "-n", ACTIVITY)
+        time.sleep(3)
+        handle_permission_dialogs()
+        wait_for(app_in_foreground, timeout=20, interval=1)
+        ok2, det2 = run_pin_cycle(workdir, sim_log, "reconnect", session_starts=2)
         alive = bool(app_pid())
-        return record(
-            "pairing-e2e",
-            alive,
-            f"PIN matched, SESSION_START observed, app_alive={alive}",
+        rec2 = record(
+            "reconnect-e2e",
+            ok2 and alive,
+            det2 + f"; app_alive={alive}",
         )
+        return rec1 and rec2
     finally:
         sim_proc.terminate()
         try:

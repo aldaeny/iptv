@@ -1013,6 +1013,7 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 
 	// DEVICE_IDENTITY tracking
 	pendingIdentityTrusted := false
+	pendingIdentityFp := ""
 	sessionApproved := false
 
 	stopQos := make(chan struct{})
@@ -1103,6 +1104,7 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 			verified := verifyDeviceIdentity(payload, s.crypto.fingerprint)
 			pin, fp := s.crypto.Info()
 			if verified != nil {
+				pendingIdentityFp = verified.Fingerprint
 				s.trustStoreMu.RLock()
 				pendingIdentityTrusted = s.trustedSenders[verified.Fingerprint]
 				s.trustStoreMu.RUnlock()
@@ -1145,6 +1147,26 @@ func (s *SimulatorServer) handleTCPClient(conn net.Conn) {
 				mime = string(payload)
 			}
 			pin, fp := s.crypto.Info()
+			// The phone emits SESSION_START only after its user confirmed the
+			// pairing PIN (confirmTrustedVehicle → activateStreaming), so this
+			// message IS the approval for the current session. Remember the
+			// verified phone identity so a later connection can fast-path via
+			// trustedSenders (previously a dead store — never written).
+			sessionApproved = true
+			if pendingIdentityFp != "" {
+				s.trustStoreMu.Lock()
+				s.trustedSenders[pendingIdentityFp] = true
+				s.trustStoreMu.Unlock()
+			}
+			if s.auditLog != nil {
+				s.auditLog.log(
+					AuditSessionStart,
+					"info",
+					fp,
+					conn.RemoteAddr().String(),
+					"phone confirmed pairing PIN; session approved",
+				)
+			}
 			if sessionApproved {
 				s.broadcastJSON(UIState{
 					State:       "streaming",
