@@ -501,10 +501,12 @@ jobs:
           retention-days: 90
 
   ios-combine:
-    # Combine iOS artifacts into single artifact for publish workflow
+    # Combine iOS artifacts into single artifact for publish workflow.
+    # Packaging only (download + mv + sha256sum + release) — no macOS tools,
+    # so ubuntu keeps it off the contended macOS runner pool.
     if: github.event_name == 'workflow_dispatch'
     needs: [ios-standard, ios-free]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Download Standard IPA
