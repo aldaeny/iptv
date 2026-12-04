@@ -47,10 +47,26 @@ T_HOME_READY = ("Connect by IP", "اتصال بـ IP")
 
 ALLOW_BUTTONS = (
     "While using the app",
+    "Allow only while using the app",
     "Only this time",
     "Allow",
     "السماح أثناء استخدام التطبيق",
+    "السماح فقط أثناء استخدام التطبيق",
     "السماح",
+)
+
+# Never tap these even when they contain an ALLOW_BUTTONS substring
+# (e.g. "Don't allow" contains "Allow").
+DENY_MARKERS = ("don't allow", "dont allow", "deny", "لا تسمح", "رفض", "منع")
+
+# Dangerous runtime permissions the app may request (subject to the merged
+# manifest and maxSdkVersion on the executing device).
+RUNTIME_PERMISSION_CANDIDATES = (
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.NEARBY_WIFI_DEVICES",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECORD_AUDIO",
 )
 
 results: list[dict] = []
@@ -173,6 +189,25 @@ def wait_for(predicate, timeout: float, interval: float = 1.0) -> bool:
     return False
 
 
+def find_allow_button(root: ET.Element) -> ET.Element | None:
+    """Permission-dialog allow button: exact label wins, deny labels rejected."""
+    exact: ET.Element | None = None
+    contain: ET.Element | None = None
+    for n in root.iter("node"):
+        for attr in ("text", "content-desc"):
+            val = (n.get(attr) or "").strip()
+            if not val:
+                continue
+            low = val.lower()
+            if any(d in low for d in DENY_MARKERS):
+                continue
+            if any(low == a.lower() for a in ALLOW_BUTTONS):
+                return n
+            if contain is None and any(a.lower() in low for a in ALLOW_BUTTONS):
+                contain = n
+    return exact or contain
+
+
 def handle_permission_dialogs(max_dialogs: int = 8) -> int:
     """Tap the allow button on any visible runtime-permission dialog."""
     handled = 0
@@ -180,7 +215,7 @@ def handle_permission_dialogs(max_dialogs: int = 8) -> int:
         root = ui_dump()
         if root is None:
             break
-        node = find_node(root, ALLOW_BUTTONS)
+        node = find_allow_button(root)
         if node is None:
             break
         b = node_bounds(node)
@@ -190,6 +225,27 @@ def handle_permission_dialogs(max_dialogs: int = 8) -> int:
         handled += 1
         time.sleep(1)
     return handled
+
+
+def requested_runtime_permissions() -> set[str]:
+    """Permissions actually recorded for this package on the executing device."""
+    dump = adb("shell", "dumpsys", "package", PKG).stdout
+    block = re.search(r"requested permissions:(.*?)install permissions:", dump, re.S)
+    if not block:
+        return set()
+    return set(re.findall(r"(android\.permission\.[A-Za-z_0-9]+)", block.group(1)))
+
+
+def pregrant_runtime_permissions() -> dict[str, bool]:
+    """pm-grant every declared candidate so launch is never blocked by the
+    GrantPermissionsActivity. Returns granted flags for requested permissions."""
+    granted: dict[str, bool] = {}
+    for perm in RUNTIME_PERMISSION_CANDIDATES:
+        if perm not in requested_runtime_permissions():
+            continue
+        g = adb("shell", "pm", "grant", PKG, perm)
+        granted[perm] = g.returncode == 0
+    return granted
 
 
 def sim_status(workdir: Path) -> dict:
@@ -228,6 +284,8 @@ def main() -> int:
     all_ok &= record("install", ok, f"install={'success' if installed else 'failure'}; {pkgs or 'package missing'}")
     if not ok:
         return finish(workdir)
+    pre = pregrant_runtime_permissions()
+    print(f"pre-grant before launch: {pre}", flush=True)
 
     # ---- phase 2: launch -------------------------------------------------
     shell("am", "force-stop", PKG)
@@ -255,31 +313,25 @@ def main() -> int:
     )
 
     # ---- phase 4: permissions -------------------------------------------
-    runtime_perms = [
-        "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.NEARBY_WIFI_DEVICES",
-        "android.permission.POST_NOTIFICATIONS",
-        "android.permission.RECORD_AUDIO",
-    ]
-    granted: dict[str, bool] = {}
-    for perm in runtime_perms:
-        g = adb("shell", "pm", "grant", PKG, perm)
-        if g.returncode != 0:
-            # pm grant fails when the permission is not declared — record it
-            granted[perm] = False
-            continue
-        dump = adb("shell", "dumpsys", "package", PKG)
-        # find the granted flag right after this permission line
-        m = re.search(
-            re.escape(perm) + r"[^\n]*\n[^\n]*granted=(true|false)", dump.stdout
-        )
-        granted[perm] = bool(m and m.group(1) == "true")
-    missing = [p for p, v in granted.items() if not v]
+    # Only permissions the package actually requests on THIS SDK count;
+    # maxSdkVersion-stripped ones (e.g. location on API 35) are recorded as
+    # not-requested instead of failures.
+    requested = requested_runtime_permissions()
+    granted = pregrant_runtime_permissions()
+    dump = adb("shell", "dumpsys", "package", PKG).stdout
+    verified: dict[str, bool] = {}
+    for perm in granted:
+        m = re.search(re.escape(perm) + r":[^\n]*granted=(true|false)", dump)
+        verified[perm] = bool(m and m.group(1) == "true")
+    not_granted = [p for p, v in verified.items() if not v]
+    skipped = [p for p in RUNTIME_PERMISSION_CANDIDATES if p not in requested]
+    ok = bool(verified) and not not_granted
     all_ok &= record(
         "permissions",
-        not missing,
-        "all granted" if not missing else f"not granted: {', '.join(missing)}",
+        ok,
+        f"granted={sum(verified.values())}/{len(verified)}"
+        + (f"; NOT granted: {', '.join(not_granted)}" if not_granted else "")
+        + (f"; not requested on this SDK: {', '.join(skipped)}" if skipped else ""),
     )
 
     # ---- phase 5: network interruption while idle ------------------------
