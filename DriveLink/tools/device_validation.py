@@ -465,13 +465,25 @@ def main() -> int:
     )
 
     # ---- phase 8: kill + cold relaunch -----------------------------------
+    # force-stop clears OUR app but a systemui MediaProjection selector from
+    # the previous session survives it — dismiss system UI before asserting.
     shell("am", "force-stop", PKG)
     time.sleep(1)
     adb("shell", "am", "start", "-n", ACTIVITY)
     time.sleep(3)
-    handle_permission_dialogs()
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        handle_permission_dialogs()
+        handle_projection_selector(workdir)
+        if app_in_foreground() and app_pid():
+            break
+        time.sleep(1)
     ok = app_in_foreground() and bool(app_pid())
-    all_ok &= record("kill-relaunch", ok, f"focus={current_focus()[:160]}")
+    all_ok &= record(
+        "kill-relaunch",
+        ok,
+        f"focus={current_focus()[:160]} pid={app_pid() or '-'}",
+    )
 
     return finish(workdir, success=all_ok)
 
@@ -621,11 +633,6 @@ def run_pin_cycle(
                 return False
         return False
 
-    print(
-        f"::notice title=pin-cycle {label}::auto_connected={auto_connected} "
-        f"dialog_pin={pin_dialog['pin']} sim_pin={sim_pin}",
-        flush=True,
-    )
     if not wait_for(session_start_seen, timeout=30, interval=1):
         state = "unknown"
         try:
@@ -635,7 +642,10 @@ def run_pin_cycle(
         return False, (
             f"SESSION_START #{session_starts} not observed (state={state})"
         )
-    return True, f"PIN matched, SESSION_START #{session_starts} observed"
+    return True, (
+        f"PIN matched ({'auto' if auto_connected else 'manual'} entry), "
+        f"SESSION_START #{session_starts} observed"
+    )
 
 
 def pairing_e2e(simulator: str, workdir: Path) -> bool:
@@ -662,33 +672,21 @@ def pairing_e2e(simulator: str, workdir: Path) -> bool:
         time.sleep(2)
         shell("wm", "dismiss-keyguard")
         started = adb("shell", "am", "start", "-W", "-n", ACTIVITY, timeout=40)
-        print(
-            f"::notice title=reconnect am start::rc={started.returncode} "
-            f"out={started.stdout.strip()[:300]} err={started.stderr.strip()[:200]}",
-            flush=True,
-        )
         time.sleep(3)
         if not app_pid():
+            print(
+                f"::error title=reconnect am start::rc={started.returncode} "
+                f"out={started.stdout.strip()[:300]} err={started.stderr.strip()[:200]}",
+                flush=True,
+            )
             # Fallback: launcher-intent start (same route a user tap takes).
             monkey_out = shell(
                 "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1"
             )
-            print(
-                f"::notice title=reconnect monkey fallback::out={monkey_out[:200]}",
-                flush=True,
-            )
+            print(f"::error title=reconnect monkey::out={monkey_out[:200]}", flush=True)
             time.sleep(3)
         deadline = time.time() + 35
-        t0 = time.time()
-        tick = 0
         while time.time() < deadline:
-            tick += 1
-            if tick % 5 == 1:
-                print(
-                    f"::notice title=reconnect-prep t={int(time.time() - t0)}s::"
-                    f"focus={current_focus()[:110]} pid={app_pid() or '-'}",
-                    flush=True,
-                )
             handle_permission_dialogs()
             handle_projection_selector(workdir)
             if app_in_foreground() and app_pid():
