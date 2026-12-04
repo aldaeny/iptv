@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("jacoco") // Phase 3D: coverage reports (jacocoTestReport)
 }
 
 android {
@@ -84,4 +85,32 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+
+tasks.register<JacocoReport>("jacocoTestReport") {
+    group = "verification"
+    description = "Line coverage for debug unit tests"
+    dependsOn("testDebugUnitTest")
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+    classDirectories.from(
+        fileTree("build/tmp/kotlin-classes") {
+            include("**/*.class")
+            exclude(
+                "**/R.class",
+                "**/R$*.class",
+                "**/BuildConfig.class",
+                "**/ComposableSingletons/**",
+            )
+        }
+    )
+    executionData.from(
+        fileTree("build/jacoco") {
+            include("**/*.exec")
+        }
+    )
+    sourceDirectories.from(files("src/main/java", "src/main/kotlin"))
 }

@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("jacoco") // Phase 3D: coverage reports (jacocoTestReport)
 }
 
 android {
@@ -123,4 +124,32 @@ dependencies {
     // 4.14.1 supports AGP 8.7 / SDK 34-35 / JDK 17.
     testImplementation("org.robolectric:robolectric:4.14.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+
+tasks.register<JacocoReport>("jacocoTestReport") {
+    group = "verification"
+    description = "Line coverage for standardDebug + fullTouchDebug unit tests"
+    dependsOn("testStandardDebugUnitTest", "testFullTouchDebugUnitTest")
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+    classDirectories.from(
+        fileTree("build/tmp/kotlin-classes") {
+            include("**/*.class")
+            exclude(
+                "**/R.class",
+                "**/R$*.class",
+                "**/BuildConfig.class",
+                "**/ComposableSingletons/**",
+            )
+        }
+    )
+    executionData.from(
+        fileTree("build/jacoco") {
+            include("**/*.exec")
+        }
+    )
+    sourceDirectories.from(files("src/main/java", "src/main/kotlin"))
 }
