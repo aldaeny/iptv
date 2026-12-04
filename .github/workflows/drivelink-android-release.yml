@@ -471,6 +471,8 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "emulator" "platform-tools" "$image" >/dev/null
           export PATH="${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${PATH}"
+          echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
+          echo "${ANDROID_HOME}/emulator" >> "$GITHUB_PATH"
           command -v adb >/dev/null || { echo "::error::adb not found on PATH=$PATH"; exit 1; }
           EMULATOR="${ANDROID_HOME}/emulator/emulator"
           if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
@@ -494,6 +496,8 @@ jobs:
       - name: Run device validation phases
         run: |
           set -o pipefail
+          export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator:${PATH}"
+          command -v adb >/dev/null || { echo "::error::adb missing in validation step (PATH=$PATH)"; exit 1; }
           python3 DriveLink/tools/device_validation.py \
             --apk DriveLink/android/app/build/outputs/apk/standard/debug/app-standard-debug.apk \
             --simulator "$RUNNER_TEMP/byd-sim" \
