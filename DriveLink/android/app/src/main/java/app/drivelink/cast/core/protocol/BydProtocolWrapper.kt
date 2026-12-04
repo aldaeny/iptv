@@ -111,7 +111,9 @@ class BydProtocolWrapper(
 
             val socket = if (mutualTls != null) {
                 // Android's TLS 1.3 and ALPN socket APIs require Android 10+.
-                check(android.os.Build.VERSION.SDK_INT >= 29) { "Mutual TLS requires Android 10 or later" }
+                if (android.os.Build.VERSION.SDK_INT < 29) {
+                    throw UnsupportedOperationException("Mutual TLS requires Android 10 or later")
+                }
                 mutualTls.connect(device.hostAddress, device.controlPort, CONNECT_TIMEOUT_MS)
             } else {
                 Socket().also {
