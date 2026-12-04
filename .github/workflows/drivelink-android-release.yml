@@ -402,11 +402,12 @@ jobs:
         run: |
           set -o pipefail
           cd DriveLink/ios
-          # Prefer the test bundle's own profdata; .build also contains a
-          # codecov/default.profdata that carries no data for this binary.
+          # swift test --enable-code-coverage writes .build/<triple>/debug/
+          # codecov/default.profdata on this toolchain; prefer a bundle-named
+          # file when present, otherwise take the only profdata that exists.
           PROFDATA=$(find .build -name 'BydWirelessMirrorPackageTests.profdata' | head -1)
           if [ -z "$PROFDATA" ]; then
-            PROFDATA=$(find .build -name '*.profdata' ! -path '*codecov*' | head -1)
+            PROFDATA=$(find .build -name '*.profdata' | head -1)
           fi
           # Real test binaries live at <Name>.xctest/Contents/MacOS/<Name>;
           # do not pick up sibling dSYM DWARF files that also match *xctest*.
