@@ -189,6 +189,52 @@ def crash_evidence() -> str:
     return " | ".join(lines[-25:]) if lines else "crash buffer empty"
 
 
+def process_death_evidence() -> str:
+    """am_anr/am_crash/am_kill lines from the events buffer (why the process
+    is not running — invisible in the crash buffer for ANR/system kills)."""
+    out = shell("logcat", "-d", "-b", "events", "-t", "500") or ""
+    keys = ("am_anr", "am_crash", "am_kill", "am_proc_died", "am_low_memory")
+    lines = [ln for ln in out.splitlines() if any(k in ln for k in keys)]
+    return " | ".join(lines[-8:]) if lines else "no death events"
+
+
+APP_ERROR_TITLE_MARKERS = (
+    "keeps stopping",
+    "isn\'t responding",
+    "isn’t responding",
+    "مستمر في التوقف",
+    "لا يستجيب",
+)
+APP_ERROR_OPEN_LABELS = ("Open app again", "إعادة فتح التطبيق", "إعادة الفتح")
+APP_ERROR_CLOSE_LABELS = ("Close app", "إغلاق", "إغلاق التطبيق")
+
+
+def handle_app_error_dialog() -> bool:
+    """Detect the system 'app keeps stopping / not responding' dialog and
+    either relaunch or dismiss it. Returns True when a dialog was handled."""
+    root = ui_dump()
+    if root is None:
+        return False
+    blob = " ".join(
+        ((n.get("text") or "") + " " + (n.get("content-desc") or "")).strip()
+        for n in root.iter("node")
+    )
+    if not any(m in blob for m in APP_ERROR_TITLE_MARKERS):
+        return False
+    for labels in (APP_ERROR_OPEN_LABELS, APP_ERROR_CLOSE_LABELS):
+        for label in labels:
+            for n in root.iter("node"):
+                t = (n.get("text") or "").strip()
+                if t == label:
+                    b = node_bounds(n)
+                    if b:
+                        print(f"app error dialog: tapping {label!r}", flush=True)
+                        tap_bounds(b)
+                        time.sleep(1.5)
+                        return True
+    return False
+
+
 def wait_for(predicate, timeout: float, interval: float = 1.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -469,21 +515,26 @@ def main() -> int:
     # the previous session survives it — dismiss system UI before asserting.
     shell("am", "force-stop", PKG)
     time.sleep(1)
-    adb("shell", "am", "start", "-n", ACTIVITY)
+    adb("shell", "am", "start", "-S", "-W", "-n", ACTIVITY, timeout=40)
     time.sleep(3)
-    deadline = time.time() + 20
+    deadline = time.time() + 45
+    last_start = time.time()
     while time.time() < deadline:
+        handle_app_error_dialog()
         handle_permission_dialogs()
         handle_projection_selector(workdir)
         if app_in_foreground() and app_pid():
             break
-        time.sleep(1)
+        if not app_pid() and time.time() - last_start > 10:
+            adb("shell", "am", "start", "-S", "-W", "-n", ACTIVITY, timeout=40)
+            last_start = time.time()
+        time.sleep(2)
     ok = app_in_foreground() and bool(app_pid())
-    all_ok &= record(
-        "kill-relaunch",
-        ok,
-        f"focus={current_focus()[:160]} pid={app_pid() or '-'}",
-    )
+    detail = f"focus={current_focus()[:160]} pid={app_pid() or '-'}"
+    if not ok:
+        detail += f"; death={process_death_evidence()[:500]}"
+        detail += f"; crash={crash_evidence()[:300]}"
+    all_ok &= record("kill-relaunch", ok, detail)
 
     return finish(workdir, success=all_ok)
 
