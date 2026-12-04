@@ -153,6 +153,12 @@ class BydReceiverServer(
      */
     fun approvePendingSession(alwaysTrust: Boolean = false): Boolean {
         val pending = _state.value as? ReceiverState.PairingVerification ?: return false
+        // A UI click is not a frame: enforce the same deadline even if no
+        // further packet arrives to make the receive loop check it.
+        if (pairingDeadlineElapsed(sessionActive, pendingSinceNs, System.nanoTime())) {
+            denyPendingSession()
+            return false
+        }
         if (pending.approved) return true
         sessionApproved = true
         pendingSinceNs = 0L
@@ -191,6 +197,8 @@ class BydReceiverServer(
         sessionApproved = false
         sessionActive = false
         pendingSinceNs = 0L
+        // Do not leave a clickable stale prompt while the socket tears down.
+        _state.value = ReceiverState.WaitingForPhone
         runCatching { activeClientSocket?.close() }
     }
 
@@ -460,7 +468,8 @@ class BydReceiverServer(
                         pendingMime = currentMime
                         pendingLandscape = isLandscape
                         pendingPhoneName = phoneName
-                        pendingSinceNs = System.nanoTime()
+                        // The approval window starts at key exchange, not at
+                        // SESSION_START. Repeated requests must not extend it.
                         if (sessionApproved) {
                             activateSession(currentMime, isLandscape)
                         } else {

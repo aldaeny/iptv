@@ -47,6 +47,30 @@ final class BydMirrorCoreTests: XCTestCase {
         XCTAssertEqual(decoded.payload, rawPayload)
     }
 
+    func testNewSessionRejectsOldFramesAndTamperedHeaders() throws {
+        let sender = ChannelCryptoManager()
+        let receiver = ChannelCryptoManager()
+        func handshake() throws {
+            let a = sender.generateEphemeralPublicKey()
+            let b = receiver.generateEphemeralPublicKey()
+            // Ephemeral ECDH keys are regenerated for each handshake.
+            let salt = Data(repeating: 7, count: 16)
+            try sender.deriveSessionKey(peerPublicKeyData: b, sessionSalt: salt)
+            try receiver.deriveSessionKey(peerPublicKeyData: a, sessionSalt: salt)
+        }
+        try handshake()
+        let aad = Data(repeating: 9, count: 16)
+        let old = try sender.encrypt(plaintext: Data("old media".utf8), aadHeader: aad)
+        XCTAssertThrowsError(try receiver.decrypt(encryptedPayload: old, aadHeader: Data(repeating: 8, count: 16)))
+        sender.reset()
+        receiver.reset()
+        XCTAssertThrowsError(try receiver.decrypt(encryptedPayload: old, aadHeader: aad))
+        try handshake()
+        XCTAssertThrowsError(try receiver.decrypt(encryptedPayload: old, aadHeader: aad))
+        let fresh = try sender.encrypt(plaintext: Data("new media".utf8), aadHeader: aad)
+        XCTAssertEqual(try receiver.decrypt(encryptedPayload: fresh, aadHeader: aad), Data("new media".utf8))
+    }
+
     func testQualityNegotiatorThrottlesWhenThermalCritical() {
         let negotiator = QualityNegotiator()
         let base = DisplayProfile.diLink15_6FHD

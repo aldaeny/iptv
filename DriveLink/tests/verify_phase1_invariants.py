@@ -90,6 +90,11 @@ def main() -> int:
     start_block = receiver[start:end]
     require(start_block, "if (sessionApproved)", "receiver SESSION_START gate")
     require(start_block, "else {", "receiver SESSION_START approval branch")
+    assert "pendingSinceNs = System.nanoTime()" not in start_block, \
+        "repeated SESSION_START must not renew the pending approval window"
+    approval = receiver[receiver.index("fun approvePendingSession("):receiver.index("fun setTrustedSenderAlwaysTrust(")]
+    require(approval, "pairingDeadlineElapsed(sessionActive, pendingSinceNs, System.nanoTime())", "receiver approval deadline")
+    require(approval, "denyPendingSession()", "receiver expired approval rejection")
 
     # #44: the approval deadline must be enforced for EVERY received frame at the
     # top of the loop — not only inside the HEARTBEAT_PING branch, where a client

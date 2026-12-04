@@ -1,6 +1,9 @@
 package app.drivelink.receiver
 
 import app.drivelink.receiver.protocol.BydReceiverServer
+import app.drivelink.receiver.protocol.ReceiverState
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.net.Socket
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -63,5 +66,47 @@ class PairingDeadlineTest {
                 sessionActive = false, pendingSinceNs = start, nowNs = start - 1
             )
         )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun setPending(server: BydReceiverServer, since: Long, approved: Boolean = false): Socket {
+        val state = server.javaClass.getDeclaredField("_state").apply { isAccessible = true }
+            .get(server) as MutableStateFlow<ReceiverState>
+        state.value = ReceiverState.PairingVerification("phone", "123456", "AABB", approved = approved)
+        server.javaClass.getDeclaredField("pendingSinceNs").apply { isAccessible = true }.setLong(server, since)
+        val socket = Socket()
+        server.javaClass.getDeclaredField("activeClientSocket").apply { isAccessible = true }.set(server, socket)
+        return socket
+    }
+
+    @Test
+    fun expiredUiApprovalRejectsAndClosesThePendingSocket() {
+        val server = BydReceiverServer()
+        val socket = setPending(server, System.nanoTime() - windowNs - 1_000_000_000L)
+        assertFalse(server.approvePendingSession(alwaysTrust = true))
+        assertTrue(socket.isClosed)
+        assertEquals(ReceiverState.WaitingForPhone, server.state.value)
+        assertFalse("expired prompt cannot be approved on a second tap", server.approvePendingSession())
+    }
+
+    @Test
+    fun alreadyAutoApprovedButExpiredPendingRequestIsAlsoRejected() {
+        val server = BydReceiverServer()
+        val socket = setPending(server, System.nanoTime() - windowNs - 1_000_000_000L, approved = true)
+        assertFalse(server.approvePendingSession())
+        assertTrue(socket.isClosed)
+    }
+
+    @Test
+    fun validUiApprovalWorksBeforeTheDeadline() {
+        val server = BydReceiverServer()
+        val socket = setPending(server, System.nanoTime())
+        try {
+            assertTrue(server.approvePendingSession())
+            assertTrue((server.state.value as ReceiverState.PairingVerification).approved)
+            assertFalse(socket.isClosed)
+        } finally {
+            socket.close()
+        }
     }
 }
