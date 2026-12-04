@@ -389,7 +389,9 @@ jobs:
     # Swift unit tests (XCTest via SwiftPM) — runs on every push so the
     # platform-neutral core and its tests are actually executed, not just
     # compiled inside the app build.
-    runs-on: macos-latest
+    # ARM macos-latest runners may remain unavailable; these portable SwiftPM
+    # unit tests can run on Intel without replacing iOS release builds.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
