@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -144,5 +145,29 @@ func TestTouchUIRequiresLocalOrigin(t *testing.T) {
 	req.Header.Set("Origin", "http://other.invalid")
 	if localBrowser(req) {
 		t.Fatal("unrelated page accepted")
+	}
+}
+
+func TestRekeyReportsUnsupported(t *testing.T) {
+	var s CryptoSession
+	err := s.Rekey([]byte("salt"))
+	if err == nil {
+		t.Fatal("Rekey must report that the protocol has no rekey opcode instead of silently succeeding")
+	}
+	// Callers must be able to detect the unsupported operation with errors.Is
+	// and read an actionable message (reconnect instead of pretending to rotate).
+	if !errors.Is(err, errRekeyUnsupported) {
+		t.Fatalf("Rekey must return the documented errRekeyUnsupported sentinel, got: %v", err)
+	}
+	if want := "rekey unsupported"; len(err.Error()) < len(want) || err.Error()[:len(want)] != want {
+		t.Fatalf("Rekey error must start with %q for callers, got: %q", want, err.Error())
+	}
+	// The failed call must leave session state untouched — no lock, no rotation,
+	// no activation on a zero-value or live session.
+	if s.IsSessionActive() {
+		t.Fatal("failed Rekey must not mark the session active")
+	}
+	if s.IsActive() {
+		t.Fatal("failed Rekey must not activate encryption")
 	}
 }

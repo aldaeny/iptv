@@ -16,7 +16,21 @@ let package = Package(
     targets: [
         .target(
             name: "BydMirrorCore",
-            path: "Sources/Core"
+            path: "Sources/Core",
+            // iOS-only leaf modules: no other Core file references them, and
+            // they import frameworks unavailable on macOS (UIKit, ActivityKit,
+            // NetworkExtension, ReplayKit, VideoToolbox, AVKit, UserNotifications).
+            // Excluding them lets `swift test` compile the platform-neutral
+            // core on macOS CI; the Xcode app build still compiles every file.
+            exclude: [
+                "Models/BydLiveActivityAttributes.swift",
+                "Network/AutoConnectCoordinator.swift",
+                "Network/AutoConnectNotificationHelper.swift",
+                "Session/DirectMirrorSession.swift",
+                "Streaming/HardwareVideoEncoder.swift",
+                "Streaming/LiveActivityManager.swift",
+                "Streaming/PipOverlayController.swift",
+            ]
         ),
         .testTarget(
             name: "BydMirrorCoreTests",

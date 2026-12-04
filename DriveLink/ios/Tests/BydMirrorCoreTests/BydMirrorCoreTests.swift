@@ -143,4 +143,39 @@ final class BydMirrorCoreTests: XCTestCase {
         store.remove(deviceId: id)
         XCTAssertFalse(store.isTrusted(deviceId: id))
     }
+
+    // #30: the same LAN car is announced with two different discovery ids
+    // (Bonjour name vs `beacon-host`); trust must key on the stable host so the
+    // flip can never orphan a saved trust entry.
+    func testTrustKeyIsStableAcrossDiscoveryIdFlip() {
+        let nsd = BydDevice(
+            id: "BYD-DiLink-1@192.168.1.5",
+            displayName: "BYD-DiLink-1",
+            modelName: "BYD DiLink",
+            diLinkVersion: "5.0",
+            hostAddress: "192.168.1.5",
+            transportType: .lanBonjour
+        )
+        let beacon = BydDevice(
+            id: "beacon-192.168.1.5",
+            displayName: "BYD DiLink",
+            modelName: "BYD DiLink",
+            diLinkVersion: "5.0",
+            hostAddress: "192.168.1.5",
+            transportType: .lanBonjour
+        )
+        XCTAssertEqual(nsd.trustKey, "192.168.1.5")
+        XCTAssertEqual(nsd.trustKey, beacon.trustKey)
+
+        // AWDL peers share the GO address — their trust key must stay the MAC.
+        let p2p = BydDevice(
+            id: "aa:bb:cc:dd:ee:ff",
+            displayName: "Display",
+            modelName: "DiLink",
+            diLinkVersion: "5.0",
+            hostAddress: "192.168.49.1",
+            transportType: .peerToPeerAWDL
+        )
+        XCTAssertEqual(p2p.trustKey, "aa:bb:cc:dd:ee:ff")
+    }
 }

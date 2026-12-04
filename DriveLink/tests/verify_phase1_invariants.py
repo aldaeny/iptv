@@ -76,9 +76,13 @@ def main() -> int:
         "if (clientJob?.isActive == true)",
         "PAIRING_CONFIRM_TIMEOUT_NS",
         "activateSession",
-        "sessionApproved = pendingIdentityTrusted",
+        # #28 fix: auto-approve keys on the always-trust flag (not mere presence
+        # in the store); the old wiring below is rejected so it cannot return.
+        "sessionApproved = trustStore?.isAlwaysTrusted(verified.fingerprint) == true",
     ):
         require(receiver, token, "receiver server")
+    assert "sessionApproved = pendingIdentityTrusted" not in receiver, \
+        "sessionApproved must not follow plain store membership (always-trust flag only)"
     assert "handshakeCompleted" not in receiver, "receiver must use explicit approval/session flags"
     # SESSION_START must not activate unconditionally.
     start = receiver.index("OPCODE_SESSION_START ->")
@@ -86,6 +90,30 @@ def main() -> int:
     start_block = receiver[start:end]
     require(start_block, "if (sessionApproved)", "receiver SESSION_START gate")
     require(start_block, "else {", "receiver SESSION_START approval branch")
+
+    # #44: the approval deadline must be enforced for EVERY received frame at the
+    # top of the loop — not only inside the HEARTBEAT_PING branch, where a client
+    # trickling any other opcode used to hold the pairing slot forever.
+    deadline_check = receiver.find("if (pairingDeadlineElapsed(")
+    assert deadline_check != -1, "receiver must call pairingDeadlineElapsed in the frame loop"
+    assert deadline_check < receiver.index("OPCODE_HEARTBEAT_PING ->"), \
+        "pairing deadline must run before opcode dispatch, not only in the PING branch"
+
+    # #34: trust must never bypass the sender-side PIN prompt. Handshake success
+    # always publishes PairingPrompt; the only isTrusted() use in the coordinator
+    # is the unexpected-drop reconnect gate (fail-closed), not a prompt skip.
+    coordinator = read("android/app/src/main/java/app/drivelink/cast/core/session/MirrorSessionCoordinator.kt")
+    assert coordinator.count("_pendingPairing.value = PairingPrompt(") == 2, \
+        "both handshake paths must publish the PIN prompt unconditionally (#34)"
+    # The only trust consultation is the drop gate's two-key lookup (stable
+    # trustKey + legacy id, #30) — no handshake path may consult trust at all.
+    # The lookup lives in the pure isReconnectTrusted() gate (behavior-tested).
+    trust_lines = [ln for ln in coordinator.splitlines() if "isTrusted(" in ln]
+    assert len(trust_lines) == 1 and \
+        "trustStore.isTrusted(device.trustKey) || trustStore.isTrusted(device.id)" in trust_lines[0], \
+        "MirrorSessionCoordinator must not consult trust anywhere except the drop gate (#34)"
+    assert "val trusted = isReconnectTrusted(trustStore, device)" in coordinator, \
+        "unexpected-drop path must route through the tested isReconnectTrusted gate (#30)"
 
     verifier = read("receiver-dilink/app/src/main/java/app/drivelink/receiver/protocol/ReceiverIdentityVerifier.kt")
     for token in ("P256_SPKI_PREFIX", "SHA256withECDSA", "BYD-WMP-IDENTITY-V1|", "canonicalSpki"):

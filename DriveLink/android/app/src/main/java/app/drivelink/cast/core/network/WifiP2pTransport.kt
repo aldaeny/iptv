@@ -1,15 +1,18 @@
 package app.drivelink.cast.core.network
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import app.drivelink.cast.core.model.BydDevice
 import app.drivelink.cast.core.model.TransportType
@@ -38,15 +41,18 @@ class WifiP2pTransport(private val context: Context) {
     val groupOwnerAddress: StateFlow<String?> = _groupOwnerAddress.asStateFlow()
 
     private val receiver = object : BroadcastReceiver() {
-        @SuppressLint("MissingPermission")
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
-                    manager?.requestPeers(channel) { peerList ->
-                        val devices = peerList.deviceList
-                            .filter { isBydPeer(it) }
-                            .map { it.toBydDevice() }
-                        _discoveredPeers.value = devices
+                    // requestPeers needs location/nearby permission; without it the
+                    // platform throws SecurityException — keep the last peer list.
+                    if (hasWifiP2pPermission()) {
+                        manager?.requestPeers(channel) { peerList ->
+                            val devices = peerList.deviceList
+                                .filter { isBydPeer(it) }
+                                .map { it.toBydDevice() }
+                            _discoveredPeers.value = devices
+                        }
                     }
                 }
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
@@ -78,20 +84,48 @@ class WifiP2pTransport(private val context: Context) {
         )
     }
 
-    @SuppressLint("MissingPermission")
+    /** Wi-Fi P2P needs NEARBY_WIFI_DEVICES on API 33+, fine location before that. */
+    private fun hasWifiP2pPermission(): Boolean {
+        val required = requiredP2pPermission(Build.VERSION.SDK_INT)
+        return ContextCompat.checkSelfPermission(context, required) == PackageManager.PERMISSION_GRANTED
+    }
+
+    internal companion object {
+        /**
+         * The single runtime permission Wi-Fi P2P requires on [sdkInt]:
+         * NEARBY_WIFI_DEVICES from API 33 (Tiramisu), fine location before that.
+         * Kept pure so every supported SDK range is unit-testable (#29/A.5).
+         */
+        internal fun requiredP2pPermission(sdkInt: Int): String =
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.NEARBY_WIFI_DEVICES
+            } else {
+                Manifest.permission.ACCESS_FINE_LOCATION
+            }
+    }
+
     fun startDiscovery(onError: (Int) -> Unit = {}) {
         val mgr = manager ?: return
         val ch = channel ?: return
+        if (!hasWifiP2pPermission()) {
+            // The platform has no permission-specific reason code; callers only
+            // observe failure (the default onError is a no-op).
+            onError(WifiP2pManager.ERROR)
+            return
+        }
         mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
             override fun onSuccess() = Unit
             override fun onFailure(reason: Int) = onError(reason)
         })
     }
 
-    @SuppressLint("MissingPermission")
     fun connectToPeer(deviceAddress: String, onSuccess: () -> Unit, onFailure: (Int) -> Unit) {
         val mgr = manager ?: return
         val ch = channel ?: return
+        if (!hasWifiP2pPermission()) {
+            onFailure(WifiP2pManager.ERROR) // no permission-specific code on the platform
+            return
+        }
         val config = WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
             wps.setup = WpsInfo.PBC

@@ -26,7 +26,8 @@
 2. Sender may send `DEVICE_IDENTITY (0x0A)` after key exchange.
 3. Receiver verifies the signature over the current session fingerprint and looks up
    `SHA-256(publicKey SPKI)` in `TrustedSenderStore`.
-4. Trusted + valid ⇒ auto-approve; otherwise the receiver shows Approve/Reject.
+4. Stored with the always-trust flag + valid signature ⇒ auto-approve; a one-time
+   approval (flag off) or an unknown sender shows Approve/Reject again.
 5. No decode before approval. `SESSION_START` is only a request.
 
 ## What is not claimed
