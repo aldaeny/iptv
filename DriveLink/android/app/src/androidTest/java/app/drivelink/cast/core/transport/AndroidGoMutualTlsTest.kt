@@ -17,7 +17,6 @@ import java.util.UUID
 import org.json.JSONObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -55,14 +54,13 @@ class AndroidGoMutualTlsTest {
         return issued
     }
 
-    private fun exchange(factory: MutualTlsControlSocketFactory, port: Int): Boolean = runCatching {
+    private fun exchange(factory: MutualTlsControlSocketFactory, port: Int) {
         factory.connect("127.0.0.1", port, 5000).use { socket ->
             socket.soTimeout = 5000
             socket.getOutputStream().write(42)
             if (socket.getInputStream().read() != 43) throw IOException("fixture did not accept session")
         }
-        true
-    }.getOrDefault(false)
+    }
 
     @Test fun keystoreClientAuthenticatesGoAndRejectsFakePeers() {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -75,18 +73,22 @@ class AndroidGoMutualTlsTest {
                 alias, issued.ca, issued.receiverPin, "drivelink.local", expiry
             )
             repeat(5) {
-                assertTrue("trusted Android-Go TLS connection failed on attempt $it", exchange(trusted, 48001))
-                assertFalse("same-CA fake receiver accepted on attempt $it", exchange(trusted, 48002))
+                try {
+                    exchange(trusted, 48001)
+                } catch (error: Exception) {
+                    throw AssertionError("trusted Android-Go TLS connection failed on attempt $it", error)
+                }
+                assertFalse("same-CA fake receiver accepted on attempt $it", runCatching { exchange(trusted, 48002) }.isSuccess)
             }
             val rogue = createIdentity(rogueAlias, store)
             val untrusted = MutualTlsControlSocketFactory.fromAndroidKeystore(
                 rogueAlias, rogue.ca, rogue.receiverPin, "drivelink.local", expiry
             )
-            repeat(5) { assertFalse("fake sender accepted on attempt $it", exchange(untrusted, 48001)) }
+            repeat(5) { assertFalse("fake sender accepted on attempt $it", runCatching { exchange(untrusted, 48001) }.isSuccess) }
             val wrongName = MutualTlsControlSocketFactory.fromAndroidKeystore(
                 alias, issued.ca, issued.receiverPin, "wrong.local", expiry
             )
-            assertFalse("incorrect server hostname accepted", exchange(wrongName, 48001))
+            assertFalse("incorrect server hostname accepted", runCatching { exchange(wrongName, 48001) }.isSuccess)
             assertFalse("expired trust accepted", runCatching {
                 MutualTlsControlSocketFactory.fromAndroidKeystore(
                     alias, issued.ca, issued.receiverPin, "drivelink.local", System.currentTimeMillis() - 1

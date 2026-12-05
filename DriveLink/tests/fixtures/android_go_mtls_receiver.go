@@ -115,6 +115,8 @@ func (f *fixture) serveTLS(listener net.Listener, identity tls.Certificate) {
 			var request [1]byte
 			if n, err := conn.Read(request[:]); err == nil && n == 1 && request[0] == 42 {
 				_, _ = conn.Write([]byte{43})
+			} else if err != nil {
+				log.Printf("test TLS connection rejected: %v", err)
 			}
 		}()
 	}
