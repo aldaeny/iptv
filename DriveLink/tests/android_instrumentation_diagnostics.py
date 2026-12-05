@@ -22,6 +22,12 @@ def main() -> None:
                     annotate(text[:5000]); count += 1
         except ET.ParseError:
             continue
+    if len(sys.argv) > 3:
+        fixture = Path(sys.argv[3])
+        if fixture.is_file():
+            lines = fixture.read_text(errors="replace").splitlines()
+            if lines:
+                annotate("Go fixture diagnostics:\n" + "\n".join(lines[-25:])[-4000:])
     if not count and log.is_file():
         lines = log.read_text(errors="replace").splitlines()
         relevant = [line for line in lines if any(token in line for token in

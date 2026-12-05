@@ -541,7 +541,7 @@ jobs:
           instrumentation_exit=${PIPESTATUS[0]}
           set -e
           if [ "$instrumentation_exit" -ne 0 ]; then
-            python3 DriveLink/tests/android_instrumentation_diagnostics.py android-instrumentation.log DriveLink/android/app/build/outputs/androidTest-results
+            python3 DriveLink/tests/android_instrumentation_diagnostics.py android-instrumentation.log DriveLink/android/app/build/outputs/androidTest-results "$RUNNER_TEMP/android-go-mtls-fixture.log"
           fi
           exit "$instrumentation_exit"
       - name: Run device validation phases
