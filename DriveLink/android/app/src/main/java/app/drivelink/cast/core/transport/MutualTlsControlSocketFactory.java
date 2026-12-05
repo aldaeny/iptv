@@ -11,6 +11,7 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -32,8 +33,10 @@ import javax.net.ssl.X509KeyManager;
  */
 public final class MutualTlsControlSocketFactory {
     public static final String ALPN = "drivelink-mtls/1";
-    private final KeyManager[] keyManagers;
-    private final TrustManager[] trustManagers;
+    private final X509KeyManager keyManager;
+    private final X509ExtendedTrustManager trustManager;
+    private final String identityAlias;
+    private final byte[] receiverPin;
     private final String serverName;
     private final long trustExpiresAtMillis;
 
@@ -89,8 +92,10 @@ public final class MutualTlsControlSocketFactory {
         if (delegate == null) throw new GeneralSecurityException("extended PKIX trust manager required");
         this.serverName = serverName;
         this.trustExpiresAtMillis = trustExpiresAtMillis;
-        keyManagers = new KeyManager[]{new AliasKeyManager(keyManager, alias)};
-        trustManagers = new TrustManager[]{new PinnedTrustManager(delegate, receiverSpkiSha256.clone(), trustExpiresAtMillis)};
+        this.keyManager = keyManager;
+        this.trustManager = delegate;
+        this.identityAlias = alias;
+        this.receiverPin = receiverSpkiSha256.clone();
         // Fail before opening the socket if this provider cannot support TLS 1.3.
         SSLContext.getInstance("TLSv1.3");
     }
@@ -103,6 +108,7 @@ public final class MutualTlsControlSocketFactory {
     public Socket connect(String host, int port, int timeoutMillis) throws IOException {
         if (!isTrustValid()) throw new IOException("receiver trust expired");
         Socket raw = new Socket();
+        HandshakeTrace trace = new HandshakeTrace();
         try {
             raw.connect(new InetSocketAddress(host, port), timeoutMillis);
             raw.setTcpNoDelay(true);
@@ -112,7 +118,8 @@ public final class MutualTlsControlSocketFactory {
             SSLContext freshContext;
             try {
                 freshContext = SSLContext.getInstance("TLSv1.3");
-                freshContext.init(keyManagers, trustManagers, null);
+                freshContext.init(new KeyManager[]{new AliasKeyManager(keyManager, identityAlias, trace)},
+                        new TrustManager[]{new PinnedTrustManager(trustManager, receiverPin, trustExpiresAtMillis, trace)}, null);
             } catch (GeneralSecurityException error) {
                 throw new IOException("TLS 1.3 configuration unavailable", error);
             }
@@ -131,16 +138,29 @@ public final class MutualTlsControlSocketFactory {
             return socket;
         } catch (IOException | RuntimeException | LinkageError error) {
             try { raw.close(); } catch (IOException ignored) { }
+            error.addSuppressed(new IOException("TLS diagnostic flags: serverCheck=" + trace.serverCheck.get()
+                    + ", serverAccepted=" + trace.serverAccepted.get()
+                    + ", clientChoice=" + trace.clientChoice.get()
+                    + ", clientSelected=" + trace.clientSelected.get()));
             throw error;
         }
+    }
+
+    // Diagnostic flags only: never records host, certificate, pin or key data.
+    private static final class HandshakeTrace {
+        final AtomicBoolean serverCheck = new AtomicBoolean();
+        final AtomicBoolean serverAccepted = new AtomicBoolean();
+        final AtomicBoolean clientChoice = new AtomicBoolean();
+        final AtomicBoolean clientSelected = new AtomicBoolean();
     }
 
     private static final class PinnedTrustManager extends X509ExtendedTrustManager {
         private final X509ExtendedTrustManager delegate;
         private final byte[] pin;
         private final long expires;
-        PinnedTrustManager(X509ExtendedTrustManager delegate, byte[] pin, long expires) {
-            this.delegate = delegate; this.pin = pin; this.expires = expires;
+        private final HandshakeTrace trace;
+        PinnedTrustManager(X509ExtendedTrustManager delegate, byte[] pin, long expires, HandshakeTrace trace) {
+            this.delegate = delegate; this.pin = pin; this.expires = expires; this.trace = trace;
         }
         private void pin(X509Certificate[] chain) throws CertificateException {
             if (System.currentTimeMillis() >= expires || chain == null || chain.length == 0)
@@ -151,13 +171,13 @@ public final class MutualTlsControlSocketFactory {
             } catch (GeneralSecurityException e) { throw new CertificateException(e); }
         }
         @Override public void checkServerTrusted(X509Certificate[] c, String a, Socket s) throws CertificateException {
-            delegate.checkServerTrusted(c, a, s); pin(c);
+            trace.serverCheck.set(true); delegate.checkServerTrusted(c, a, s); pin(c); trace.serverAccepted.set(true);
         }
         @Override public void checkServerTrusted(X509Certificate[] c, String a, SSLEngine e) throws CertificateException {
-            delegate.checkServerTrusted(c, a, e); pin(c);
+            trace.serverCheck.set(true); delegate.checkServerTrusted(c, a, e); pin(c); trace.serverAccepted.set(true);
         }
         @Override public void checkServerTrusted(X509Certificate[] c, String a) throws CertificateException {
-            delegate.checkServerTrusted(c, a); pin(c);
+            trace.serverCheck.set(true); delegate.checkServerTrusted(c, a); pin(c); trace.serverAccepted.set(true);
         }
         @Override public void checkClientTrusted(X509Certificate[] c, String a, Socket s) throws CertificateException { delegate.checkClientTrusted(c, a, s); }
         @Override public void checkClientTrusted(X509Certificate[] c, String a, SSLEngine e) throws CertificateException { delegate.checkClientTrusted(c, a, e); }
@@ -168,11 +188,13 @@ public final class MutualTlsControlSocketFactory {
     private static final class AliasKeyManager extends X509ExtendedKeyManager {
         private final X509KeyManager delegate;
         private final String alias;
-        AliasKeyManager(X509KeyManager delegate, String alias) { this.delegate = delegate; this.alias = alias; }
+        private final HandshakeTrace trace;
+        AliasKeyManager(X509KeyManager delegate, String alias, HandshakeTrace trace) { this.delegate = delegate; this.alias = alias; this.trace = trace; }
         private String find(String[] types, Principal[] issuers) {
+            trace.clientChoice.set(true);
             for (String type : types) {
                 String[] aliases = delegate.getClientAliases(type, issuers);
-                if (aliases != null) for (String candidate : aliases) if (alias.equals(candidate)) return alias;
+                if (aliases != null) for (String candidate : aliases) if (alias.equals(candidate)) { trace.clientSelected.set(true); return alias; }
             }
             return null;
         }
