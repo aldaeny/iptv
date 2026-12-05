@@ -86,6 +86,20 @@ func (f *fixture) receiver() (tls.Certificate, [32]byte) {
 	return tls.Certificate{Certificate: [][]byte{cert.Raw}, PrivateKey: key}, sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 }
 
+// Counts only, never bytes, certificates, pins or key material.
+type traceConn struct{ net.Conn }
+
+func (c traceConn) Read(buf []byte) (int, error) {
+	n, err := c.Conn.Read(buf)
+	log.Printf("test TLS read: bytes=%d error=%v", n, err)
+	return n, err
+}
+func (c traceConn) Write(buf []byte) (int, error) {
+	n, err := c.Conn.Write(buf)
+	log.Printf("test TLS write: bytes=%d error=%v", n, err)
+	return n, err
+}
+
 func (f *fixture) serveTLS(listener net.Listener, identity tls.Certificate) {
 	config := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 		Certificates: []tls.Certificate{identity}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.roots,
@@ -111,7 +125,12 @@ func (f *fixture) serveTLS(listener net.Listener, identity tls.Certificate) {
 		go func() {
 			defer raw.Close()
 			_ = raw.SetDeadline(time.Now().Add(8 * time.Second))
-			conn := tls.Server(raw, config)
+			conn := tls.Server(traceConn{raw}, config)
+			if err := conn.Handshake(); err != nil {
+				log.Printf("test TLS handshake failed: %v", err)
+				return
+			}
+			log.Printf("test TLS handshake accepted")
 			var request [1]byte
 			if n, err := conn.Read(request[:]); err == nil && n == 1 && request[0] == 42 {
 				_, _ = conn.Write([]byte{43})
