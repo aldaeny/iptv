@@ -536,7 +536,14 @@ jobs:
           adb reverse tcp:48000 tcp:48000
           adb reverse tcp:48001 tcp:48001
           adb reverse tcp:48002 tcp:48002
+          set +e
           (cd DriveLink/android && ./gradlew --no-daemon :app:connectedStandardDebugAndroidTest) 2>&1 | tee android-instrumentation.log
+          instrumentation_exit=${PIPESTATUS[0]}
+          set -e
+          if [ "$instrumentation_exit" -ne 0 ]; then
+            python3 DriveLink/tests/android_instrumentation_diagnostics.py android-instrumentation.log DriveLink/android/app/build/outputs/androidTest-results
+          fi
+          exit "$instrumentation_exit"
       - name: Run device validation phases
         run: |
           set -o pipefail

@@ -21,6 +21,7 @@ def load(name, path):
 validation = load("device_validation", ROOT / "tools/device_validation.py")
 swift = load("swift_coverage", ROOT / "tests/swift_coverage_summary.py")
 release = load("verify_release", ROOT / "tests/verify_release.py")
+instrumentation = load("instrumentation_diagnostics", ROOT / "tests/android_instrumentation_diagnostics.py")
 
 class StabilizationTests(unittest.TestCase):
     def test_start_requires_ok_correct_activity_and_zero_exit(self):
@@ -144,6 +145,21 @@ class StabilizationTests(unittest.TestCase):
             self.assertEqual(req.method, "POST")
             self.assertEqual(json.loads(req.data), {"token": "a" * 64})
             self.assertEqual(req.get_header("Origin"), "http://127.0.0.1:47812")
+
+    def test_android_instrumentation_diagnostics_keeps_failure_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "report.xml").write_text('<testsuite><testcase classname="C" name="reject"><failure message="bad key">stack detail</failure></testcase></testsuite>')
+            old = sys.argv
+            try:
+                sys.argv = ["diagnostics", str(root / "no.log"), str(root)]
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    instrumentation.main()
+                self.assertIn("C.reject: bad key", out.getvalue())
+                self.assertIn("stack detail", out.getvalue())
+            finally:
+                sys.argv = old
 
     def test_java_type_is_resolved_for_kotlin_imports_without_masking_missing_types(self):
         with tempfile.TemporaryDirectory() as tmp:
