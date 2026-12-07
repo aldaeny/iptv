@@ -8,6 +8,7 @@ End-to-end verification suite for the BYD Wireless Mirroring codebase:
    and negative/malformed packet rejection tests.
 """
 import json
+import re
 import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -91,6 +92,18 @@ def main():
     assert "ContextCompat.registerReceiver" in kt_p2p, "WifiP2pTransport missing Android 14+ ContextCompat.registerReceiver flag"
     kt_manifest = (ROOT / "android/app/src/main/AndroidManifest.xml").read_text()
     assert "ACCESS_COARSE_LOCATION" in kt_manifest, "AndroidManifest missing ACCESS_COARSE_LOCATION for CoarseFineLocation lint"
+    # #29/A.5 regression: SSID access on API 29-32 needs FINE with maxSdkVersion=32
+    # (the official pattern); API 33+ relies on NEARBY_WIFI_DEVICES above.
+    assert "ACCESS_FINE_LOCATION" in kt_manifest, "AndroidManifest missing ACCESS_FINE_LOCATION for SSID access on API 29-32"
+    assert re.search(
+        r'ACCESS_FINE_LOCATION"\s*\n\s*android:maxSdkVersion="32"', kt_manifest
+    ), "ACCESS_FINE_LOCATION must be capped at maxSdkVersion=32 (NEARBY covers 33+)"
+    assert "NEARBY_WIFI_DEVICES" in kt_manifest, "AndroidManifest missing NEARBY_WIFI_DEVICES for API 33+"
+    # #35: the pre-Q MIC capture path must stay guarded at the call site so a
+    # denied RECORD_AUDIO degrades to video-only instead of crashing the session.
+    fgs = (ROOT / "android/app/src/main/java/app/drivelink/cast/service/MirrorForegroundService.kt").read_text()
+    assert "runCatching { start() }" in fgs and "Audio capture unavailable" in fgs, \
+        "#35: AudioCaptureEncoder.start must remain wrapped in call-site runCatching with a logged fallback"
 
     sw_transport = (ROOT / "ios/Sources/Core/Network/PeerTransportClient.swift").read_text()
     assert "generation &+= 1" in sw_transport, "iOS PeerTransportClient missing generation guard"

@@ -33,8 +33,19 @@ class ScreenCaptureEncoder(
 ) {
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
-    private var virtualDisplay: VirtualDisplay? = null
+    private val displaySlot = ProjectionDisplaySlot<VirtualDisplay, Surface>(
+        create = { width, height, density, surface ->
+            mediaProjection.createVirtualDisplay(
+                "BYD-Wireless-Display", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+            )
+        },
+        resize = { display, width, height, density -> display.resize(width, height, density) },
+        setSurface = { display, surface -> display.surface = surface },
+        release = { display -> display.release() }
+    )
     private var drainJob: Job? = null
+    private var codecGuard: CodecOperationGuard? = null
     private var codecConfigNalu: ByteArray? = null
     private var callbackRegistered = false
     private var activeProfile: DisplayProfile? = null
@@ -50,7 +61,7 @@ class ScreenCaptureEncoder(
     }
 
     fun start(profile: DisplayProfile, orientation: DisplayOrientation, densityDpi: Int) {
-        stop()
+        stopEncoder(keepDisplay = true)
         if (!callbackRegistered) {
             mediaProjection.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
             callbackRegistered = true
@@ -116,60 +127,78 @@ class ScreenCaptureEncoder(
             onCodecFallback(selectedMime)
         }
 
-        val display = mediaProjection.createVirtualDisplay(
-            "BYD-Wireless-Display",
-            width,
-            height,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            surface,
-            null,
-            null
-        )
+        try {
+            // Android 14+ permits only one virtual display per projection.
+            // Keep the display and replace its surface on codec reconfiguration.
+            displaySlot.attach(width, height, densityDpi, surface)
+        } catch (error: Throwable) {
+            runCatching { displaySlot.release() }
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            runCatching { surface.release() }
+            throw error
+        }
 
         codec = encoder
         inputSurface = surface
-        virtualDisplay = display
         activeProfile = profile
         activeOrientation = orientation
         activeDensityDpi = densityDpi
         frameGovernor.targetFps = profile.targetFps
         frameGovernor.reset()
 
+        val guard = CodecOperationGuard()
+        codecGuard = guard
         drainJob = scope.launch(Dispatchers.Default) {
             var codecConfigNalu: ByteArray? = null
             val bufferInfo = MediaCodec.BufferInfo()
             while (isActive) {
-                val index = runCatching { encoder.dequeueOutputBuffer(bufferInfo, 10_000L) }.getOrElse {
+                // MediaCodec buffers are valid only while the codec is running.
+                // Copy and release under the same guard as stop(), but never hold
+                // the lock while suspending in the network callback.
+                val output = runCatching {
+                    guard.withCodec {
+                        val index = encoder.dequeueOutputBuffer(bufferInfo, 10_000L)
+                        if (index < 0) null else {
+                            try {
+                                val outBuffer = encoder.getOutputBuffer(index)
+                                if (outBuffer == null || bufferInfo.size <= 0) null else {
+                                    val bytes = ByteArray(bufferInfo.size)
+                                    outBuffer.position(bufferInfo.offset)
+                                    outBuffer.get(bytes)
+                                    EncodedOutput(bytes, bufferInfo.flags, bufferInfo.presentationTimeUs.toInt())
+                                }
+                            } finally {
+                                encoder.releaseOutputBuffer(index, false)
+                            }
+                        }
+                    }
+                }.getOrElse {
                     if (isActive) onProjectionStopped()
                     return@launch
                 }
-                if (index >= 0) {
-                    val outBuffer = encoder.getOutputBuffer(index)
-                    if (outBuffer != null && bufferInfo.size > 0) {
-                        val nalu = ByteArray(bufferInfo.size)
-                        outBuffer.position(bufferInfo.offset)
-                        outBuffer.get(nalu)
-                        val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        val isKey = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                        if (isConfig) {
-                            codecConfigNalu = nalu
-                            runCatching { onEncodedNalu(nalu, bufferInfo.presentationTimeUs.toInt()) }
-                        } else if (isKey && codecConfigNalu != null) {
-                            // Smart cast: codecConfigNalu is non-null here due to the check above
-                            val combined = codecConfigNalu + nalu
-                            if (frameGovernor.shouldEmit(System.nanoTime(), isKeyFrame = true)) {
-                                runCatching { onEncodedNalu(combined, bufferInfo.presentationTimeUs.toInt()) }
-                            }
-                        } else if (frameGovernor.shouldEmit(System.nanoTime(), isKeyFrame = false)) {
-                            runCatching { onEncodedNalu(nalu, bufferInfo.presentationTimeUs.toInt()) }
+                if (!isActive) return@launch
+                if (output != null) {
+                    val nalu = output.bytes
+                    val isConfig = (output.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                    val isKey = (output.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    if (isConfig) {
+                        codecConfigNalu = nalu
+                        runCatching { onEncodedNalu(nalu, output.presentationTimeUs) }
+                    } else if (isKey && codecConfigNalu != null) {
+                        val combined = codecConfigNalu + nalu
+                        if (frameGovernor.shouldEmit(System.nanoTime(), isKeyFrame = true)) {
+                            runCatching { onEncodedNalu(combined, output.presentationTimeUs) }
                         }
+                    } else if (frameGovernor.shouldEmit(System.nanoTime(), isKeyFrame = false)) {
+                        runCatching { onEncodedNalu(nalu, output.presentationTimeUs) }
                     }
-                    runCatching { encoder.releaseOutputBuffer(index, false) }
                 }
             }
         }
     }
+
+    private data class EncodedOutput(val bytes: ByteArray, val flags: Int, val presentationTimeUs: Int)
 
     fun reconfigure(profile: DisplayProfile, orientation: DisplayOrientation, densityDpi: Int) {
         start(profile, orientation, densityDpi)
@@ -192,7 +221,8 @@ class ScreenCaptureEncoder(
             putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, profile.bitrateMbps * 1_000_000)
             putInt(MediaFormat.KEY_FRAME_RATE, profile.targetFps)
         }
-        if (runCatching { codec?.setParameters(params) }.isFailure) return false
+        val applied = runCatching { codecGuard?.withCodec { codec?.setParameters(params); true } }.getOrNull()
+        if (applied != true) return false
         frameGovernor.targetFps = profile.targetFps
         activeProfile = profile
         activeOrientation = orientation
@@ -214,17 +244,25 @@ class ScreenCaptureEncoder(
         val params = Bundle().apply {
             putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
         }
-        runCatching { codec?.setParameters(params) }
+        runCatching { codecGuard?.withCodec { codec?.setParameters(params) } }
     }
 
-    fun stop() {
+    fun stop() = stopEncoder(keepDisplay = false)
+
+    private fun stopEncoder(keepDisplay: Boolean) {
         drainJob?.cancel()
         drainJob = null
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { codec?.stop() }
-        runCatching { codec?.release() }
-        codec = null
+        if (keepDisplay) {
+            displaySlot.detach()
+        } else {
+            runCatching { displaySlot.release() }
+        }
+        codecGuard?.close {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            codec = null
+        }
+        codecGuard = null
         runCatching { inputSurface?.release() }
         inputSurface = null
     }

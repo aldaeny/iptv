@@ -83,18 +83,35 @@ jobs:
           set -o pipefail
           python3 DriveLink/tests/verify_isolation.py
           python3 DriveLink/tests/verify_protocol.py
+          python3 -m unittest discover -s DriveLink/tests/unit -v
           node DriveLink/tests/crypto_fuzz_suite.mjs
       - name: Set up Go 1.22
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.22"
           cache: false
+      - name: Set up Java 17 for sender-to-Go TLS integration
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Go simulator unit tests (race detector) + reproducible binaries
         run: |
           set -o pipefail
+          mkdir -p "$RUNNER_TEMP/drivelink-mtls-classes"
+          javac -d "$RUNNER_TEMP/drivelink-mtls-classes" \
+            DriveLink/tests/fixtures/androidx/annotation/RequiresApi.java \
+            DriveLink/android/app/src/main/java/app/drivelink/cast/core/transport/MutualTlsControlSocketFactory.java \
+            DriveLink/android/app/src/test/java/app/drivelink/cast/core/transport/MutualTlsInteropHarness.java
+          export DRIVELINK_MTLS_JAVA_TEST_CLASSES="$RUNNER_TEMP/drivelink-mtls-classes"
           cd DriveLink/simulator
           go vet ./...
-          go test -race -v ./... 2>&1 | tee ../../go-test.log
+          go test -race -v -coverprofile=cover.out -covermode=atomic ./... 2>&1 | tee ../../go-test.log
+          go test -run '^$' -fuzz '^FuzzMalformedHandshake$' -fuzztime=5s -parallel=2
+          go test -run '^$' -fuzz '^FuzzIdentityAndFrameParsers$' -fuzztime=5s -parallel=2
+          go tool cover -func=cover.out | tee -a ../../go-test.log
+          go_total=$(go tool cover -func=cover.out | tail -1 | awk '{print $NF}')
+          echo "::notice title=Go line coverage::$go_total"
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o /tmp/BydScreenSimulator-Windows.exe .
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -buildid=" -o /tmp/BydScreenSimulator-Linux .
       - name: Upload verification logs
@@ -194,6 +211,8 @@ jobs:
           (cd DriveLink/receiver-dilink && ./gradlew --continue --no-daemon --stacktrace \
             :app:assembleRelease :app:testDebugUnitTest :app:lintDebug) 2>&1 | tee "$logs/receiver.log" || failed=1
           exit "$failed"
+      - name: Count Android unit test results
+        run: python3 DriveLink/tests/android_test_summary.py
       - name: Verify packages, versions, signing and SHA-256
         env:
           DRIVELINK_SIGNER_SHA256: ${{ vars.DRIVELINK_SIGNER_SHA256 }}
@@ -210,9 +229,17 @@ jobs:
           (cd DriveLink/android && ./gradlew --no-daemon --stacktrace :app:assembleStandardDebug :app:assembleFullTouchDebug)
           (cd DriveLink/receiver-dilink && ./gradlew --no-daemon --stacktrace :app:assembleDebug)
           bash DriveLink/tools/verify-android-build.sh debug DriveLink "$RUNNER_TEMP/drivelink-debug"
-      - name: Smoke test release-signed APKs (skip on unsigned — no KVM in GitHub Actions)
+      - name: Enable KVM for signed APK smoke test
         if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'release'
-        continue-on-error: true
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            echo '::warning::KVM unavailable; signed APK smoke test will require software emulation.'
+          fi
+      - name: Smoke test release-signed APKs
+        if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'release'
         env:
           ANDROID_SERIAL: emulator-5554
         run: |
@@ -230,13 +257,16 @@ jobs:
           adb start-server
           adb devices -l
           args=()
-          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then args+=(-accel off); fi
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            export ANDROID_I_WANT_MY_TCG=yes
+            args+=(-accel off)
+          fi
           "$ANDROID_HOME/emulator/emulator" "${args[@]}" -avd drivelink-test -port 5554 -skin 480x800 -no-boot-anim -no-window -no-audio -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
           deadline=$((SECONDS + 900))
           until [[ $(timeout 8s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; do
-            if ! kill -0 "$emulator_pid" || (( SECONDS >= deadline )); then echo "::error::Emulator exited or boot deadline reached; KVM fallback=${args[*]:-none}"; tail -50 "$RUNNER_TEMP/emulator.log"; grep -Ei "ERROR +[|]|PANIC|FATAL|No space left" "$RUNNER_TEMP/emulator.log" | tail -8 | sed "s/^/::error::/"; exit 1; fi
+            if ! kill -0 "$emulator_pid" || (( SECONDS >= deadline )); then echo "::error::Emulator exited or boot deadline reached; acceleration=${args[*]:-KVM}"; tail -50 "$RUNNER_TEMP/emulator.log"; grep -Ei "ERROR +[|]|PANIC|FATAL|No space left" "$RUNNER_TEMP/emulator.log" | tail -8 | sed "s/^/::error::/"; exit 1; fi
             sleep 3
           done
           dir="$RUNNER_TEMP/drivelink-release"
@@ -345,16 +375,205 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Kotlin coverage (JaCoCo)
+        run: |
+          set -o pipefail
+          failed=0
+          (cd DriveLink/android && ./gradlew --no-daemon --stacktrace jacocoTestReport) > "$RUNNER_TEMP/jacoco-sender.log" 2>&1 || failed=1
+          (cd DriveLink/receiver-dilink && ./gradlew --no-daemon --stacktrace jacocoTestReport) > "$RUNNER_TEMP/jacoco-receiver.log" 2>&1 || failed=1
+          if [ "$failed" -ne 0 ]; then
+            for log in "$RUNNER_TEMP/jacoco-sender.log" "$RUNNER_TEMP/jacoco-receiver.log"; do
+              echo "===== Full $(basename "$log") ====="
+              cat "$log"
+              reason=$(grep -A14 '^\* What went wrong' "$log" | head -15 | tr '\n' ';' || true)
+              if [ -z "$reason" ]; then reason=$(grep -E '^e: ' "$log" | head -8 | tr '\n' ';' || true); fi
+              if [ -z "$reason" ]; then reason='see build log artifact'; fi
+              echo "::error title=JaCoCo failed::$(basename "$log"): $reason"
+            done
+            exit 1
+          fi
+          python3 DriveLink/tests/coverage_summary.py 2>&1 | tee "$RUNNER_TEMP/kotlin-coverage.log"
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-reports-${{ github.sha }}
+          path: |
+            DriveLink/android/app/build/reports/jacoco/**
+            DriveLink/receiver-dilink/app/build/reports/jacoco/**
+            ${{ runner.temp }}/kotlin-coverage.log
+            ${{ runner.temp }}/jacoco-*.log
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Require an approved signer for release eligibility
         if: github.event_name == 'workflow_dispatch' && steps.signmode.outputs.mode == 'unsigned'
         run: |
           echo '::warning::Unsigned build — artifacts are diagnostic only, not for distribution.'
-          # Allow workflow to complete; publish workflow will gate on signer.
+          exit 1
+  ios-tests:
+    # Swift unit tests (XCTest via SwiftPM) — runs on every push so the
+    # platform-neutral core and its tests are actually executed, not just
+    # compiled inside the app build.
+    # ARM macos-latest runners may remain unavailable; these portable SwiftPM
+    # unit tests can run on Intel without replacing iOS release builds.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Swift package tests (macOS)
+        run: |
+          set -o pipefail
+          cd DriveLink/ios
+          swift test --enable-code-coverage 2>&1 | tee ../../swift-test.log
+      - name: Swift coverage summary
+        run: |
+          set -o pipefail
+          cd DriveLink/ios
+          PROFDATA=$(find .build -name '*.profdata' | head -1)
+          BIN=$(find .build -path '*xctest*' -type f -perm -u+x ! -name '*.plist' | head -1)
+          if [ -z "$PROFDATA" ] || [ -z "$BIN" ]; then
+            echo "::error::Swift coverage artifacts not found (profdata='${PROFDATA}' bin='${BIN}')"
+            find .build -maxdepth 4 | head -40
+            exit 1
+          fi
+          xcrun llvm-cov export -summary-only -instr-profile="$PROFDATA" \
+            -ignore-filename-regex='.build|Tests/' "$BIN" > swift-cov-summary.json
+          python3 ../tests/swift_coverage_summary.py swift-cov-summary.json
+      - name: Upload swift test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-test-log-${{ github.sha }}
+          path: swift-test.log
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Publish swift test counts as an annotation
+        if: always()
+        run: |
+          summary=$(grep -Eo "Executed [0-9]+ tests, with [0-9]+ failures" swift-test.log | tail -1)
+          echo "::notice title=Swift test result::${summary:-no summary line found in swift-test.log}"
+
+  android-device-validation:
+    # Phase 3A — emulator-class device validation: install, launch, lifecycle,
+    # permissions, network interruption and a full pairing E2E against the Go
+    # simulator (manual IP, PIN match, Trust Vehicle, SESSION_START). Runs on
+    # every push; physical-device results are recorded separately as not run.
+    if: github.event_name != 'workflow_dispatch' || !inputs.diagnostics_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: "8.10.2"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.22"
+          cache: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build debug APK and simulator
+        run: |
+          set -euo pipefail
+          (cd DriveLink/android && ./gradlew --no-daemon :app:assembleStandardDebug)
+          (cd DriveLink/simulator && go build -trimpath -o "$RUNNER_TEMP/byd-sim" .)
+          go build -trimpath -o "$RUNNER_TEMP/android-go-mtls-fixture" DriveLink/tests/fixtures/android_go_mtls_receiver.go
+      - name: Boot emulator
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          AVDMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
+          if [ -z "$SDKMANAGER" ] || [ -z "$AVDMANAGER" ]; then
+            echo "::error::Android tools not found (sdkmanager='$SDKMANAGER' avdmanager='$AVDMANAGER')"
+            exit 1
+          fi
+          image='system-images;android-35;google_apis;x86_64'
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "emulator" "platform-tools" "$image" >/dev/null
+          export PATH="${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${PATH}"
+          echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
+          echo "${ANDROID_HOME}/emulator" >> "$GITHUB_PATH"
+          command -v adb >/dev/null || { echo "::error::adb not found on PATH=$PATH"; exit 1; }
+          EMULATOR="${ANDROID_HOME}/emulator/emulator"
+          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
+          if [ -z "$EMULATOR" ]; then
+            echo "::error::emulator binary not found after sdkmanager install"
+            exit 1
+          fi
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n drivelink-phase3 -k "$image" -f
+          "$EMULATOR" -list-avds
+          nohup "$EMULATOR" -avd drivelink-phase3 -port 5554 -skin 480x800 \
+            -no-boot-anim -no-window -no-audio -no-snapshot -gpu swiftshader_indirect \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo "emulator started pid $!"
+          adb start-server
+          adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done'
+          echo "boot completed"
+      - name: Run Android Keystore and Go mTLS instrumentation tests
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/android-go-mtls-fixture" > "$RUNNER_TEMP/android-go-mtls-fixture.log" 2>&1 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          adb reverse tcp:48000 tcp:48000
+          adb reverse tcp:48001 tcp:48001
+          adb reverse tcp:48002 tcp:48002
+          set +e
+          (cd DriveLink/android && ./gradlew --no-daemon :app:connectedStandardDebugAndroidTest) 2>&1 | tee android-instrumentation.log
+          instrumentation_exit=${PIPESTATUS[0]}
+          set -e
+          if [ "$instrumentation_exit" -ne 0 ]; then
+            python3 DriveLink/tests/android_instrumentation_diagnostics.py android-instrumentation.log DriveLink/android/app/build/outputs/androidTest-results "$RUNNER_TEMP/android-go-mtls-fixture.log"
+          fi
+          exit "$instrumentation_exit"
+      - name: Run device validation phases
+        run: |
+          set -o pipefail
+          export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator:${PATH}"
+          command -v adb >/dev/null || { echo "::error::adb missing in validation step (PATH=$PATH)"; exit 1; }
+          python3 DriveLink/tools/device_validation.py \
+            --apk DriveLink/android/app/build/outputs/apk/standard/debug/app-standard-debug.apk \
+            --simulator "$RUNNER_TEMP/byd-sim" \
+            --workdir "$RUNNER_TEMP/device-validation" 2>&1 | tee device-validation.log
+      - name: Upload device validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-validation-${{ github.sha }}
+          path: |
+            device-validation.log
+            android-instrumentation.log
+            ${{ runner.temp }}/android-go-mtls-fixture.log
+            DriveLink/android/app/build/reports/androidTests/connected/
+            DriveLink/android/app/build/outputs/androidTest-results/connected/
+            ${{ runner.temp }}/device-validation/
+            ${{ runner.temp }}/emulator.log
+          if-no-files-found: warn
+          retention-days: 30
+
   ios-standard:
     # Build iOS Standard variant (with extensions) - unsigned for CI
     if: github.event_name == 'workflow_dispatch'
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -414,6 +633,17 @@ jobs:
           fi
           cp -r "$EXT_PATH2" Payload/BydWirelessMirror.app/PlugIns/
 
+          # Full-mode release gate: verify the payload's App ID literally
+          # (identity pair asserted by verify_release.py as well).
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/BydWirelessMirror.app/Info.plist)"
+          identity="DriveLink-Full-unsigned.ipa $bundle_id"
+          expected="DriveLink-Full-unsigned.ipa app.drivelink.cast.app"
+          if [ "$identity" != "$expected" ]; then
+            echo "IPA identity mismatch: $identity (expected $expected)"
+            exit 1
+          fi
+          echo "verified: $identity"
+
           zip -r BydWirelessMirror-Full.ipa Payload/
       - name: Upload Standard IPA
         uses: actions/upload-artifact@v4
@@ -426,7 +656,7 @@ jobs:
     # Build iOS FreeSideload variant (no extensions) - unsigned for CI
     if: github.event_name == 'workflow_dispatch'
     needs: verify
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -469,6 +699,18 @@ jobs:
             exit 1
           fi
           cp -r "$APP_PATH" Payload/
+
+          # Full-mode release gate: verify the payload's App ID literally
+          # (identity pair asserted by verify_release.py as well).
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/BydWirelessMirror.app/Info.plist)"
+          identity="DriveLink-Free-unsigned.ipa $bundle_id"
+          expected="DriveLink-Free-unsigned.ipa app.drivelink.cast.app.free"
+          if [ "$identity" != "$expected" ]; then
+            echo "IPA identity mismatch: $identity (expected $expected)"
+            exit 1
+          fi
+          echo "verified: $identity"
+
           zip -r BydWirelessMirror-Free.ipa Payload/
       - name: Upload FreeSideload IPA
         uses: actions/upload-artifact@v4
@@ -478,10 +720,12 @@ jobs:
           retention-days: 90
 
   ios-combine:
-    # Combine iOS artifacts into single artifact for publish workflow
+    # Combine iOS artifacts into single artifact for publish workflow.
+    # Packaging only (download + mv + sha256sum + release) — no macOS tools,
+    # so ubuntu keeps it off the contended macOS runner pool.
     if: github.event_name == 'workflow_dispatch'
     needs: [ios-standard, ios-free]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Download Standard IPA
@@ -496,7 +740,13 @@ jobs:
           path: dist/ios
       - name: Generate IOS SHA256SUMS
         run: |
+          set -euo pipefail
           cd dist/ios
+          # The build jobs upload BydWirelessMirror-*.ipa; the publish workflow
+          # and the checksum contract consume DriveLink-*.ipa (renamed here so
+          # ios-combine and publish agree on one identity).
+          mv BydWirelessMirror-Full.ipa DriveLink-Full.ipa
+          mv BydWirelessMirror-Free.ipa DriveLink-Free.ipa
           sha256sum DriveLink-Full.ipa DriveLink-Free.ipa > IOS_SHA256SUMS.txt
           cat IOS_SHA256SUMS.txt
       - name: Upload combined iOS artifact

@@ -35,4 +35,29 @@ class ChannelCryptoManagerTest {
         val emptyDecrypted = bydScreenCrypto.decrypt(emptyEncrypted, aadHeader)
         assertEquals(0, emptyDecrypted.size)
     }
+
+    @Test
+    fun `old ciphertext and tampered headers fail after a fresh handshake`() {
+        val sender = ChannelCryptoManager()
+        val receiver = ChannelCryptoManager()
+        fun handshake() {
+            val a = sender.generateEphemeralKeyPair()
+            val b = receiver.generateEphemeralKeyPair()
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            sender.deriveSessionKey(b, salt)
+            receiver.deriveSessionKey(a, salt)
+        }
+        handshake()
+        val aad = ByteArray(16) { it.toByte() }
+        val oldFrame = sender.encrypt("sensitive media".toByteArray(), aad)
+        val tampered = aad.clone().also { it[3] = (it[3].toInt() xor 1).toByte() }
+        org.junit.Assert.assertThrows(Exception::class.java) { receiver.decrypt(oldFrame, tampered) }
+        sender.reset()
+        receiver.reset()
+        org.junit.Assert.assertThrows(Exception::class.java) { receiver.decrypt(oldFrame, aad) }
+        handshake()
+        org.junit.Assert.assertThrows(Exception::class.java) { receiver.decrypt(oldFrame, aad) }
+        val fresh = sender.encrypt("new session".toByteArray(), aad)
+        assertArrayEquals("new session".toByteArray(), receiver.decrypt(fresh, aad))
+    }
 }

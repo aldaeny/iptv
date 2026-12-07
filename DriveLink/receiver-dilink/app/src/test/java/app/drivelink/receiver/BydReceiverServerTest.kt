@@ -1,8 +1,10 @@
 package app.drivelink.receiver
 
 import app.drivelink.receiver.protocol.AntiReplayWindow
+import app.drivelink.receiver.protocol.BydReceiverServer
 import app.drivelink.receiver.protocol.UdpFrameReassembler
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -144,5 +146,29 @@ class BydReceiverServerTest {
         assertNull(reassembler.pushFragment(makeFrag(4, 1, 2, "B".toByteArray())))
         val fresh = reassembler.pushFragment(makeFrag(5, 0, 1, "NEW".toByteArray()))
         assertArrayEquals("NEW".toByteArray(), fresh)
+    }
+
+    @Test
+    fun `handshake backoff stays silent below the failure threshold then doubles and caps`() {
+        // Below the threshold there is no delay for legitimate first attempts.
+        assertEquals(0L, BydReceiverServer.handshakeBackoffMs(0, 1_000L, 60_000L))
+        assertEquals(0L, BydReceiverServer.handshakeBackoffMs(2, 1_000L, 60_000L))
+        // From the threshold the delay doubles per failure and never exceeds the cap.
+        assertEquals(2_000L, BydReceiverServer.handshakeBackoffMs(3, 1_000L, 60_000L))
+        assertEquals(4_000L, BydReceiverServer.handshakeBackoffMs(4, 1_000L, 60_000L))
+        assertEquals(8_000L, BydReceiverServer.handshakeBackoffMs(5, 1_000L, 60_000L))
+        assertEquals(60_000L, BydReceiverServer.handshakeBackoffMs(20, 1_000L, 60_000L))
+        // Saturating doubles (huge counts) must still clamp, not overflow.
+        assertEquals(60_000L, BydReceiverServer.handshakeBackoffMs(2_000, 1_000L, 60_000L))
+    }
+
+    @Test
+    fun `handshake cooldown follows the same curve with a ten minute cap`() {
+        assertEquals(0L, BydReceiverServer.handshakeCooldownMs(2, 1_000L, 60_000L))
+        assertEquals(2_000L, BydReceiverServer.handshakeCooldownMs(3, 1_000L, 60_000L))
+        assertEquals(4_000L, BydReceiverServer.handshakeCooldownMs(4, 1_000L, 60_000L))
+        // Cap = maxBackoff * 10 (10 minutes) at the real constants.
+        assertEquals(600_000L, BydReceiverServer.handshakeCooldownMs(20, 1_000L, 60_000L))
+        assertEquals(600_000L, BydReceiverServer.handshakeCooldownMs(2_000, 1_000L, 60_000L))
     }
 }

@@ -477,6 +477,7 @@
             <div class="overlay-title" id="pinPhoneName">BYD Phone</div>
             <div class="pin-digits" id="pinDigits">000000</div>
             <div class="overlay-sub" id="pinFp">Fingerprint: ----</div>
+            <button class="btn" id="approvePairing" type="button" disabled>Approve after comparing PIN</button>
           </div>
         </div>
       </div>
@@ -981,11 +982,31 @@
       };
     }
 
+    let pendingApprovalToken = null;
+    document.getElementById('approvePairing').addEventListener('click', async () => {
+      if (!pendingApprovalToken) return;
+      const button = document.getElementById('approvePairing');
+      button.disabled = true;
+      try {
+        const response = await fetch('/api/approve', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({token: pendingApprovalToken})
+        });
+        if (!response.ok) throw new Error('Pairing expired or unavailable');
+        pendingApprovalToken = null;
+        button.textContent = 'Receiver approved';
+      } catch (_) {
+        button.textContent = 'Approval failed; reconnect';
+      }
+    });
+
     function handleStateMsg(msg) {
       if (msg.ips && msg.ips.length) {
         document.getElementById('ipDisplay').textContent = msg.ips[0];
       }
       if (msg.state === 'waiting') {
+        pendingApprovalToken = null;
+        document.getElementById('approvePairing').disabled = true;
         resetRemoteSession();
         if (demoRunning) return;
         document.getElementById('waitingCard').classList.remove('hidden');
@@ -996,6 +1017,11 @@
         document.getElementById('diagStateValue').textContent = 'Listening • TCP 47810 / UDP 47811';
         document.getElementById('statusFooter').textContent = isArabic ? 'وضع الانتظار' : 'Waiting';
       } else if (msg.state === 'pairing') {
+        if (msg.approvalToken && msg.approvalToken !== pendingApprovalToken) {
+          pendingApprovalToken = msg.approvalToken;
+          document.getElementById('approvePairing').disabled = false;
+          document.getElementById('approvePairing').textContent = 'Approve after comparing PIN';
+        }
         document.getElementById('waitingCard').classList.add('hidden');
         document.getElementById('pinCard').classList.remove('hidden');
         document.getElementById('pinPhoneName').textContent = msg.phoneName || 'BYD Phone';
@@ -1004,6 +1030,7 @@
         document.getElementById('diagStateValue').textContent = 'Pairing PIN Verification';
         document.getElementById('statusFooter').textContent = isArabic ? 'التحقق من الرمز' : 'PIN Verification';
       } else if (msg.state === 'streaming') {
+        pendingApprovalToken = null;
         if (demoRunning) toggleDemo();
         document.getElementById('waitingCard').classList.add('hidden');
         document.getElementById('pinCard').classList.add('hidden');

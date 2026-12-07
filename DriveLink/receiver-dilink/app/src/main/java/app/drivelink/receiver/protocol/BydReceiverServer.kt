@@ -111,12 +111,11 @@ class BydReceiverServer(
     private val receivedFramesWindow = AtomicInteger(0)
     private val droppedFrameCount = AtomicInteger(0)
 
-    // Exponential backoff + IP cooldown for failed handshakes
+    // Exponential backoff + IP cooldown for failed handshakes — pacing math
+    // lives in the companion (handshakeBackoffMs/handshakeCooldownMs) so it is
+    // unit-tested from one place.
     private val failedHandshakesPerIp = ConcurrentHashMap<String, AtomicInteger>()
     private val ipCooldownUntil = ConcurrentHashMap<String, AtomicLong>()
-    private val maxBackoffMs = 60_000L // 60 seconds max
-    private val baseBackoffMs = 1_000L // 1 second base
-    private val maxFailedBeforeCooldown = 3
 
     fun attachSurface(surface: Surface?) {
         targetSurface = surface
@@ -154,6 +153,12 @@ class BydReceiverServer(
      */
     fun approvePendingSession(alwaysTrust: Boolean = false): Boolean {
         val pending = _state.value as? ReceiverState.PairingVerification ?: return false
+        // A UI click is not a frame: enforce the same deadline even if no
+        // further packet arrives to make the receive loop check it.
+        if (pairingDeadlineElapsed(sessionActive, pendingSinceNs, System.nanoTime())) {
+            denyPendingSession()
+            return false
+        }
         if (pending.approved) return true
         sessionApproved = true
         pendingSinceNs = 0L
@@ -192,6 +197,8 @@ class BydReceiverServer(
         sessionApproved = false
         sessionActive = false
         pendingSinceNs = 0L
+        // Do not leave a clickable stale prompt while the socket tears down.
+        _state.value = ReceiverState.WaitingForPhone
         runCatching { activeClientSocket?.close() }
     }
 
@@ -332,10 +339,7 @@ class BydReceiverServer(
         // Exponential backoff with jitter based on per-IP failure count
         val ipFailures = failedHandshakesPerIp.getOrDefault(remoteIp, AtomicInteger(0)).get()
         if (ipFailures >= maxFailedBeforeCooldown) {
-            val backoffMs = minOf(
-                (baseBackoffMs * (2.0.pow(ipFailures - maxFailedBeforeCooldown + 1))).toLong(),
-                maxBackoffMs
-            )
+            val backoffMs = handshakeBackoffMs(ipFailures, baseBackoffMs, maxBackoffMs)
             val jitter = (Math.random() * 0.3 * backoffMs).toLong() // ±30% jitter
             val totalDelay = backoffMs + jitter
             android.util.Log.w("DriveLink", "Connection from $remoteIp delayed ${totalDelay}ms (failures=$ipFailures)")
@@ -384,6 +388,14 @@ class BydReceiverServer(
                     wirePayload
                 }
 
+                // #44: the approval window must close on EVERY received frame, not
+                // only when a HEARTBEAT_PING arrives — a client that trickles any
+                // other opcode must not hold the pairing slot forever.
+                if (pairingDeadlineElapsed(sessionActive, pendingSinceNs, System.nanoTime())) {
+                    android.util.Log.w("DriveLink", "Pairing approval deadline elapsed")
+                    break
+                }
+
                 if (!encryptionActive && parsed.opcode != OPCODE_HELLO_SYN && parsed.opcode != OPCODE_KEY_EXCHANGE_INIT) break
                 if (encryptionActive && parsed.opcode in setOf(OPCODE_HELLO_SYN, OPCODE_KEY_EXCHANGE_INIT)) break
                 when (parsed.opcode) {
@@ -407,15 +419,20 @@ class BydReceiverServer(
                         if (verified != null) {
                             verifiedIdentityFingerprint = verified.fingerprint
                             pendingIdentityTrusted = trustStore?.isTrusted(verified.fingerprint) == true
-                            sessionApproved = pendingIdentityTrusted
+                            // V1 proof binds only a 32-bit displayed fingerprint and the
+                            // sender does not authenticate this receiver. A stored flag
+                            // must never turn this legacy proof into automatic consent.
+                            sessionApproved = false
                             _state.value = ReceiverState.PairingVerification(
                                 phoneName = phoneName,
                                 pin = crypto.pairingPin,
                                 fingerprint = crypto.sessionFingerprint,
                                 identityFingerprint = verified.fingerprint,
                                 trusted = pendingIdentityTrusted,
-                                approved = pendingIdentityTrusted,
-                                warning = if (pendingIdentityTrusted) null else {
+                                approved = sessionApproved,
+                                warning = if (pendingIdentityTrusted) {
+                                    "يلزم التحقق اليدوي لهذا البروتوكول حتى للأجهزة المعروفة."
+                                } else {
                                     "جهاز جديد؛ وافِق يدوياً لمرة واحدة."
                                 }
                             )
@@ -454,7 +471,8 @@ class BydReceiverServer(
                         pendingMime = currentMime
                         pendingLandscape = isLandscape
                         pendingPhoneName = phoneName
-                        pendingSinceNs = System.nanoTime()
+                        // The approval window starts at key exchange, not at
+                        // SESSION_START. Repeated requests must not extend it.
                         if (sessionApproved) {
                             activateSession(currentMime, isLandscape)
                         } else {
@@ -504,12 +522,8 @@ class BydReceiverServer(
                         decoder.decodeAudioFrame(payload, parsed.timestampUs.toLong())
                     }
                     OPCODE_HEARTBEAT_PING -> {
-                        if (!sessionActive && pendingSinceNs > 0L &&
-                            System.nanoTime() - pendingSinceNs > PAIRING_CONFIRM_TIMEOUT_NS
-                        ) {
-                            android.util.Log.w("DriveLink", "Pairing approval deadline elapsed")
-                            break
-                        }
+                        // The #44 deadline was already enforced for this frame at
+                        // the top of the loop — answer only while still allowed.
                         sendControlFrame(output, OPCODE_HEARTBEAT_PONG, payload)
                     }
                     OPCODE_SESSION_STOP -> break
@@ -522,10 +536,7 @@ class BydReceiverServer(
             val remoteIp = client.inetAddress.hostAddress
             val ipFails = failedHandshakesPerIp.computeIfAbsent(remoteIp) { AtomicInteger() }.incrementAndGet()
             if (ipFails >= maxFailedBeforeCooldown) {
-                val cooldownMs = minOf(
-                    (baseBackoffMs * (2.0.pow(ipFails - maxFailedBeforeCooldown + 1))).toLong(),
-                    maxBackoffMs * 10 // up to 10 min cooldown
-                )
+                val cooldownMs = handshakeCooldownMs(ipFails, baseBackoffMs, maxBackoffMs)
                 ipCooldownUntil.put(remoteIp, AtomicLong(System.currentTimeMillis() + cooldownMs))
                 android.util.Log.w("DriveLink", "IP $remoteIp placed in cooldown for ${cooldownMs}ms (failures=$ipFails)")
             }
@@ -676,6 +687,38 @@ class BydReceiverServer(
         const val HANDSHAKE_TIMEOUT_MS = 10_000
         const val PAIRING_CONFIRM_TIMEOUT_MS = 60_000
         const val PAIRING_CONFIRM_TIMEOUT_NS = 60_000_000_000L
+
+        /**
+         * True once the approval window ([PAIRING_CONFIRM_TIMEOUT_NS] after the
+         * pairing prompt appeared) has passed without an approved session (#44).
+         * Pure so every branch of the frame loop can be unit-tested.
+         */
+        internal fun pairingDeadlineElapsed(
+            sessionActive: Boolean,
+            pendingSinceNs: Long,
+            nowNs: Long
+        ): Boolean = !sessionActive && pendingSinceNs > 0L &&
+            nowNs - pendingSinceNs > PAIRING_CONFIRM_TIMEOUT_NS
+
+        internal const val maxBackoffMs = 60_000L // 60 seconds max
+        internal const val baseBackoffMs = 1_000L // 1 second base
+        internal const val maxFailedBeforeCooldown = 3
+
+        /**
+         * Delay before accepting another handshake from an IP after repeated
+         * failures (jitter is added at the call site). Pure so the pacing that
+         * protects pairing from brute force is unit-tested in one place.
+         */
+        internal fun handshakeBackoffMs(failures: Int, baseMs: Long, maxMs: Long): Long {
+            if (failures < maxFailedBeforeCooldown) return 0L
+            return minOf((baseMs * 2.0.pow(failures - maxFailedBeforeCooldown + 1)).toLong(), maxMs)
+        }
+
+        /** Cooldown after a failure streak: same curve, 10x cap (up to 10 min). */
+        internal fun handshakeCooldownMs(failures: Int, baseMs: Long, maxMs: Long): Long {
+            if (failures < maxFailedBeforeCooldown) return 0L
+            return minOf((baseMs * 2.0.pow(failures - maxFailedBeforeCooldown + 1)).toLong(), maxMs * 10)
+        }
         const val MAGIC_BYTES: Short = 0x4259
         const val PROTOCOL_VERSION: Byte = 0x01
         const val HEADER_SIZE_BYTES = 16

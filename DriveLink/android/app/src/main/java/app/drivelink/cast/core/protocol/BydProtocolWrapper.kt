@@ -6,6 +6,7 @@ import app.drivelink.cast.core.model.DisplayProfile
 import app.drivelink.cast.core.security.ChannelCryptoManager
 import app.drivelink.cast.core.security.DeviceIdentitySigner
 import app.drivelink.cast.core.security.IdentityProofCodec
+import app.drivelink.cast.core.transport.MutualTlsControlSocketFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,7 +68,10 @@ data class HandshakeResult(
  * wireless external display sink using BYD-WMP v1.0 over TCP (control) + UDP (low-latency media).
  */
 class BydProtocolWrapper(
-    private val cryptoManager: ChannelCryptoManager = ChannelCryptoManager()
+    private val cryptoManager: ChannelCryptoManager = ChannelCryptoManager(),
+    // The caller must supply an already-provisioned policy. Null explicitly
+    // preserves the legacy transport and must never be treated as authenticated.
+    private val mutualTls: MutualTlsControlSocketFactory? = null
 ) {
     /** Optional installation identity; absent means the receiver must fall back to manual approval. */
     var identitySigner: DeviceIdentitySigner? = null
@@ -105,10 +109,20 @@ class BydProtocolWrapper(
             encryptionActive = false
             cryptoManager.reset()
 
-            val socket = Socket().also { controlSocket = it }
+            val socket = if (mutualTls != null) {
+                // Android's TLS 1.3 and ALPN socket APIs require Android 10+.
+                if (android.os.Build.VERSION.SDK_INT < 29) {
+                    throw UnsupportedOperationException("Mutual TLS requires Android 10 or later")
+                }
+                mutualTls.connect(device.hostAddress, device.controlPort, CONNECT_TIMEOUT_MS)
+            } else {
+                Socket().also {
+                    controlSocket = it
+                    it.connect(InetSocketAddress(device.hostAddress, device.controlPort), CONNECT_TIMEOUT_MS)
+                }
+            }.also { controlSocket = it }
             socket.tcpNoDelay = true
             socket.soTimeout = HANDSHAKE_READ_TIMEOUT_MS
-            socket.connect(InetSocketAddress(device.hostAddress, device.controlPort), CONNECT_TIMEOUT_MS)
             outputStream = DataOutputStream(socket.getOutputStream())
             inputStream = DataInputStream(socket.getInputStream())
 
@@ -287,8 +301,18 @@ class BydProtocolWrapper(
         inputStream = null
     }
 
+    private fun requireCurrentPeerTrust() {
+        if (mutualTls != null && !mutualTls.isTrustValid) {
+            mediaStarted = false
+            runCatching { controlSocket?.close() }
+            runCatching { udpMediaSocket?.close() }
+            error("Receiver trust expired")
+        }
+    }
+
     private fun sendMediaUdp(opcode: ProtocolOpcode, rawPayload: ByteArray, timestampUs: Int) {
         if (!mediaStarted) return
+        requireCurrentPeerTrust()
         if (opcode == ProtocolOpcode.VIDEO_NALU) {
             sentVideoFrames.incrementAndGet()
         }
@@ -350,6 +374,7 @@ class BydProtocolWrapper(
         rawPayload: ByteArray,
         timestampUs: Int
     ) {
+        requireCurrentPeerTrust()
         val seq = udpSequenceCounter.incrementAndGet()
         val wireSize = rawPayload.size + ENCRYPTION_OVERHEAD_BYTES
         val header = buildHeader(opcode, seq, timestampUs, wireSize)
@@ -365,6 +390,7 @@ class BydProtocolWrapper(
         timestampUs: Int = (System.nanoTime() / 1_000L).toInt(),
         encrypt: Boolean
     ) {
+        requireCurrentPeerTrust()
         val out = outputStream ?: return
         val seq = sequenceCounter.incrementAndGet()
 

@@ -1,6 +1,5 @@
 package app.drivelink.cast.core.streaming
 
-import android.annotation.SuppressLint
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -30,7 +29,12 @@ class AudioCaptureEncoder(
     private var codec: MediaCodec? = null
     private var captureJob: Job? = null
 
-    @SuppressLint("MissingPermission")
+    // Permission handling (#29): no @SuppressLint here — RECORD_AUDIO is declared
+    // and requested at startup; API 29+ uses AudioPlaybackCapture (MediaProjection,
+    // no RECORD_AUDIO); on the pre-Q MIC path a denied permission surfaces as a
+    // SecurityException or a failed STATE_INITIALIZED check below — either way the
+    // runCatching around start() in MirrorForegroundService.startCapture logs it
+    // and the session continues video-only instead of crashing.
     fun start() {
         stop()
         val sampleRate = 48_000

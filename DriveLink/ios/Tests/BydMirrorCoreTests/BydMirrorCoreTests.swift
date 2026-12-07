@@ -3,18 +3,82 @@ import XCTest
 
 final class BydMirrorCoreTests: XCTestCase {
 
+    private final class MemoryPairingSecrets: PairingSecretStorage {
+        var data: Data?
+        var failWrites = false
+        func read() -> Data? { data }
+        func write(_ data: Data) -> Bool {
+            if failWrites { return false }
+            self.data = data
+            return true
+        }
+        func clear() { data = nil }
+    }
+
     func testInvalidSavedPortsFallBackAndNewSessionClearsConfirmation() throws {
         let suite = "DriveLink.test." + UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
-        let store = SharedSessionStore(defaults: prefs)
+        let secrets = MemoryPairingSecrets()
+        let store = SharedSessionStore(defaults: prefs, pairingSecrets: secrets, now: { 100 })
         prefs.set(70_000, forKey: "byd.target.controlPort")
         prefs.set(-1, forKey: "byd.target.mediaPort")
         XCTAssertEqual(store.loadTargetEndpoint().controlPort, 47810)
         XCTAssertEqual(store.loadTargetEndpoint().mediaPort, 47811)
-        store.confirmPairingAndNotify(deviceId: "test", fingerprint: "prior")
-        store.savePairingVerification(pin: "123456", fingerprint: "current")
+        XCTAssertTrue(store.savePairingVerification(pin: "111111", fingerprint: "prior"))
+        XCTAssertTrue(store.confirmPairingAndNotify(deviceId: "test", fingerprint: "prior"))
+        XCTAssertTrue(store.savePairingVerification(pin: "123456", fingerprint: "current"))
         XCTAssertNil(store.confirmedFingerprint)
+        XCTAssertEqual(store.loadPairingVerification()?.pin, "123456")
+        XCTAssertNil(prefs.string(forKey: "byd.stream.pairingPin"))
+        XCTAssertNil(prefs.string(forKey: "byd.stream.fingerprint"))
+        XCTAssertNil(prefs.string(forKey: "drivelink.confirmedFingerprint"))
+    }
+
+    func testPairingSecretExpiryMismatchAndStorageFailureFailClosed() throws {
+        let suite = "DriveLink.test." + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set("old pin", forKey: "byd.stream.pairingPin")
+        prefs.set("old fp", forKey: "byd.stream.fingerprint")
+        prefs.set("old confirmation", forKey: "drivelink.confirmedFingerprint")
+        let secrets = MemoryPairingSecrets()
+        var time: TimeInterval = 100
+        let store = SharedSessionStore(defaults: prefs, pairingSecrets: secrets, now: { time })
+        XCTAssertNil(prefs.object(forKey: "byd.stream.pairingPin"))
+        XCTAssertNil(prefs.object(forKey: "byd.stream.fingerprint"))
+        XCTAssertNil(prefs.object(forKey: "drivelink.confirmedFingerprint"))
+        XCTAssertTrue(store.savePairingVerification(pin: "123456", fingerprint: "session-a"))
+        XCTAssertFalse(store.confirmPairingAndNotify(deviceId: "car", fingerprint: "session-b"))
+        XCTAssertNil(store.confirmedFingerprint)
+        time = 161
+        XCTAssertNil(store.loadPairingVerification())
+        XCTAssertFalse(store.confirmPairingAndNotify(deviceId: "car", fingerprint: "session-a"))
+        XCTAssertNil(secrets.data)
+        time = 200
+        secrets.failWrites = true
+        XCTAssertFalse(store.savePairingVerification(pin: "123456", fingerprint: "session-c"))
+        XCTAssertNil(store.confirmedFingerprint)
+        XCTAssertNil(prefs.object(forKey: "byd.stream.pairingPin"))
+    }
+
+    func testPairingConfirmationRequiresCurrentSecretAndCanBeCleared() throws {
+        let suite = "DriveLink.test." + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let secrets = MemoryPairingSecrets()
+        let store = SharedSessionStore(defaults: prefs, pairingSecrets: secrets, now: { 200 })
+        XCTAssertFalse(store.confirmPairingAndNotify(deviceId: "car", fingerprint: "none"))
+        XCTAssertTrue(store.savePairingVerification(pin: "123456", fingerprint: "fp"))
+        secrets.failWrites = true
+        XCTAssertFalse(store.confirmPairingAndNotify(deviceId: "car", fingerprint: "fp"))
+        XCTAssertNil(store.confirmedFingerprint)
+        secrets.failWrites = false
+        XCTAssertTrue(store.confirmPairingAndNotify(deviceId: "car", fingerprint: "fp"))
+        XCTAssertEqual(store.confirmedFingerprint, "fp")
+        store.clearPairingVerification()
+        XCTAssertNil(store.confirmedFingerprint)
+        XCTAssertNil(store.loadPairingVerification())
     }
 
     func testKeyExchangeAndEncryptedRoundTrip() throws {
@@ -45,6 +109,30 @@ final class BydMirrorCoreTests: XCTestCase {
         XCTAssertEqual(decoded.opcode, .videoNalu)
         XCTAssertEqual(decoded.timestampUs, 12345)
         XCTAssertEqual(decoded.payload, rawPayload)
+    }
+
+    func testNewSessionRejectsOldFramesAndTamperedHeaders() throws {
+        let sender = ChannelCryptoManager()
+        let receiver = ChannelCryptoManager()
+        func handshake() throws {
+            let a = sender.generateEphemeralPublicKey()
+            let b = receiver.generateEphemeralPublicKey()
+            // Ephemeral ECDH keys are regenerated for each handshake.
+            let salt = Data(repeating: 7, count: 16)
+            try sender.deriveSessionKey(peerPublicKeyData: b, sessionSalt: salt)
+            try receiver.deriveSessionKey(peerPublicKeyData: a, sessionSalt: salt)
+        }
+        try handshake()
+        let aad = Data(repeating: 9, count: 16)
+        let old = try sender.encrypt(plaintext: Data("old media".utf8), aadHeader: aad)
+        XCTAssertThrowsError(try receiver.decrypt(encryptedPayload: old, aadHeader: Data(repeating: 8, count: 16)))
+        sender.reset()
+        receiver.reset()
+        XCTAssertThrowsError(try receiver.decrypt(encryptedPayload: old, aadHeader: aad))
+        try handshake()
+        XCTAssertThrowsError(try receiver.decrypt(encryptedPayload: old, aadHeader: aad))
+        let fresh = try sender.encrypt(plaintext: Data("new media".utf8), aadHeader: aad)
+        XCTAssertEqual(try receiver.decrypt(encryptedPayload: fresh, aadHeader: aad), Data("new media".utf8))
     }
 
     func testQualityNegotiatorThrottlesWhenThermalCritical() {
@@ -139,8 +227,43 @@ final class BydMirrorCoreTests: XCTestCase {
             )
         )
         XCTAssertTrue(store.isTrusted(deviceId: id))
-        XCTAssertEqual(store.loadAll().first(where: { $0.id == id })?.fingerprint, "F")
+        XCTAssertEqual(store.loadAll().first(where: { $0.id == id })?.fingerprint, "not retained")
         store.remove(deviceId: id)
         XCTAssertFalse(store.isTrusted(deviceId: id))
+    }
+
+    // #30: the same LAN car is announced with two different discovery ids
+    // (Bonjour name vs `beacon-host`); trust must key on the stable host so the
+    // flip can never orphan a saved trust entry.
+    func testTrustKeyIsStableAcrossDiscoveryIdFlip() {
+        let nsd = BydDevice(
+            id: "BYD-DiLink-1@192.168.1.5",
+            displayName: "BYD-DiLink-1",
+            modelName: "BYD DiLink",
+            diLinkVersion: "5.0",
+            hostAddress: "192.168.1.5",
+            transportType: .lanBonjour
+        )
+        let beacon = BydDevice(
+            id: "beacon-192.168.1.5",
+            displayName: "BYD DiLink",
+            modelName: "BYD DiLink",
+            diLinkVersion: "5.0",
+            hostAddress: "192.168.1.5",
+            transportType: .lanBonjour
+        )
+        XCTAssertEqual(nsd.trustKey, "192.168.1.5")
+        XCTAssertEqual(nsd.trustKey, beacon.trustKey)
+
+        // AWDL peers share the GO address — their trust key must stay the MAC.
+        let p2p = BydDevice(
+            id: "aa:bb:cc:dd:ee:ff",
+            displayName: "Display",
+            modelName: "DiLink",
+            diLinkVersion: "5.0",
+            hostAddress: "192.168.49.1",
+            transportType: .peerToPeerAWDL
+        )
+        XCTAssertEqual(p2p.trustKey, "aa:bb:cc:dd:ee:ff")
     }
 }

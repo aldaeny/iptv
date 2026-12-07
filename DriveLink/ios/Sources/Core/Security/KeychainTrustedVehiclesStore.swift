@@ -19,8 +19,8 @@ public struct TrustedVehicle: Codable, Equatable, Sendable {
 /// This type used to write to the Keychain with an App Group identifier passed as
 /// `kSecAttrAccessGroup`. That is not a Keychain access group (it needs a dedicated entitlement),
 /// so reads could silently return nothing and the extension could not see the app's list. The
-/// records contain only public ids/fingerprints, so an App Group `UserDefaults` store is the
-/// correct shared container. The initializer keeps its `accessGroup` parameter for source
+/// records contain only endpoint identifiers and display metadata, not session
+/// fingerprints or peer identity credentials. The initializer keeps its `accessGroup` parameter for source
 /// compatibility but deliberately ignores it.
 public final class KeychainTrustedVehiclesStore: @unchecked Sendable {
 
@@ -47,7 +47,14 @@ public final class KeychainTrustedVehiclesStore: @unchecked Sendable {
               let list = try? JSONDecoder().decode([TrustedVehicle].self, from: data) else {
             return []
         }
-        return list.sorted { $0.displayName < $1.displayName }
+        // Old records held the ephemeral session fingerprint, from which the
+        // displayed PIN can be reconstructed. It is not a peer identity.
+        let sanitized = list.map { vehicle in
+            TrustedVehicle(id: vehicle.id, displayName: vehicle.displayName,
+                           fingerprint: "not retained", pairedAtEpoch: vehicle.pairedAtEpoch)
+        }
+        if sanitized != list { persist(sanitized) }
+        return sanitized.sorted { $0.displayName < $1.displayName }
     }
 
     public func remove(deviceId: String) {
@@ -55,7 +62,11 @@ public final class KeychainTrustedVehiclesStore: @unchecked Sendable {
     }
 
     private func persist(_ list: [TrustedVehicle]) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
+        let sanitized = list.map { vehicle in
+            TrustedVehicle(id: vehicle.id, displayName: vehicle.displayName,
+                           fingerprint: "not retained", pairedAtEpoch: vehicle.pairedAtEpoch)
+        }
+        guard let data = try? JSONEncoder().encode(sanitized) else { return }
         defaults.set(data, forKey: key)
     }
 }
